@@ -75,6 +75,30 @@ const fmt = (n) => {
   return n < 0 ? `-$${abs}` : `$${abs}`
 }
 
+// Metrics the side-by-side as-of mode can show. `then` reads the as-of row,
+// `now` the live row and its computed values, `anchor` is the live column the
+// as-of one is placed beside.
+const AS_OF_METRICS = [
+  { key: 'netPlusOpen', label: 'Net + Open P&L', short: 'Net+Open', anchor: 'netPlusOpen', kind: 'pnl',
+    then: (x) => (x.totalRealized || 0) + (x.stockUnrealizedPnL || 0) + (x.stockRealizedPnL || 0) + (x.openUnrealizedPnL || 0),
+    now: (r, c) => c.netPlusOpen },
+  { key: 'net', label: 'Net', short: 'Net', anchor: 'net', kind: 'pnl',
+    then: (x) => (x.totalRealized || 0) + (x.stockUnrealizedPnL || 0) + (x.stockRealizedPnL || 0),
+    now: (r, c) => c.net },
+  { key: 'totalRealized', label: 'Options Total', short: 'Opt Total', anchor: 'totalRealized', kind: 'pnl',
+    then: (x) => x.totalRealized || 0, now: (r) => r.totalRealized || 0 },
+  { key: 'openUnrealizedPnL', label: 'Open P&L', short: 'Open P&L', anchor: 'openUnrealizedPnL', kind: 'pnl',
+    then: (x) => x.openUnrealizedPnL || 0, now: (r) => r.openUnrealizedPnL || 0 },
+  { key: 'stockPnL', label: 'Stock P&L (unrealized)', short: 'Stock P&L', anchor: 'stockPnL', kind: 'pnl',
+    then: (x) => x.stockUnrealizedPnL || 0, now: (r, c) => c.stockUnrealized },
+  { key: 'stockRealizedAll', label: 'Stock Realized', short: 'Stk Realized', anchor: 'stockRealizedAll', kind: 'pnl',
+    then: (x) => x.stockRealizedAll ?? x.stockRealizedPnL ?? 0, now: (r) => r.stockRealizedAll ?? r.stockRealizedPnL ?? 0 },
+  { key: 'stockPrice', label: 'Stock Price', short: 'Price', anchor: 'stockPrice', kind: 'price',
+    then: (x) => x.stockCurrentPrice > 0 ? x.stockCurrentPrice : null, now: (r, c) => c.price },
+  { key: 'shares', label: 'Shares', short: 'Shares', anchor: 'shares', kind: 'shares',
+    then: (x) => x.stockPosition || 0, now: (r, c) => c.pos || 0 },
+]
+
 const fmtDate = (s) => {
   if (!s) return ''
   const [y, m, d] = s.split('-')
@@ -112,13 +136,21 @@ export default function YTDPositionsPanel({ pnlData = [], broker = 'all', onPick
   // Compact rows. 28 columns and a long list means the limit is how much fits
   // on screen, not how much is rendered — this trades breathing room for rows.
   const [dense, setDense] = useState(() => getPref(LS_DENSE_KEY, true))
-  // The As-of picker no longer turns the whole grid into a past view: the grid
-  // stays live and the picked date fills its own "Net + Open as of" column next
-  // to today's, like the what-if columns. `asOf` is kept as the grid's own
-  // as-of switch (always live now) so the live/as-of branches below still read
-  // the way they were written.
-  const [asOfDate, setAsOf] = useState('')  // '' = no comparison column
-  const asOf = ''
+  // As-of has two modes. 'full': the whole grid as of that date (trades after
+  // it excluded, stock at that day's close). 'side': the grid stays live and
+  // the chosen as-of columns sit next to their live counterparts, like the
+  // what-if columns. `asOf` is the GRID's as-of date, so it is set only in full
+  // mode; the side-by-side columns read asOfDate.
+  const [asOfDate, setAsOf] = useState('')  // '' = live
+  const [asOfMode, setAsOfModeState] = useState(() => getPref('ytdPanel_asOfMode', 'full'))
+  const setAsOfMode = (v) => { setAsOfModeState(v); setPref('ytdPanel_asOfMode', v) }
+  const [asOfSideCols, setAsOfSideColsState] = useState(() => getPref('ytdPanel_asOfSideCols', ['netPlusOpen']))
+  const toggleAsOfSideCol = (k) => {
+    const next = asOfSideCols.includes(k) ? asOfSideCols.filter(x => x !== k) : [...asOfSideCols, k]
+    setAsOfSideColsState(next); setPref('ytdPanel_asOfSideCols', next)
+  }
+  const asOf = asOfMode === 'full' ? asOfDate : ''
+  const sideAsOf = asOfMode === 'side' ? asOfDate : ''
   const [asOfRows, setAsOfRows] = useState({ loading: false, byTicker: null, error: null })
   // Horizon for the theta projection column, underlying held flat. Weeks as
   // well as months: on a contract expiring Friday, a 1M projection only says it
@@ -661,13 +693,21 @@ export default function YTDPositionsPanel({ pnlData = [], broker = 'all', onPick
   // identical request alongside the mount fetch — three calls to an endpoint
   // that takes a couple of seconds, every time the panel opened. They are
   // change handlers, and should only run on a change.
-  // The comparison column: the same endpoint and period as the grid, as of the
-  // picked date, with Net + Open assembled the way the as-of view built it.
+  // Full mode: refetch the grid when its as-of date changes (or clears back to
+  // live). Skips the mount run -- the mount fetch already covers it.
+  const firstAsOf = useRef(true)
   useEffect(() => {
-    if (!asOfDate) { setAsOfRows({ loading: false, byTicker: null, error: null }); return }
+    if (firstAsOf.current) { firstAsOf.current = false; return }
+    fetchData(undefined, undefined, true)
+  }, [asOf])
+
+  // Side-by-side mode: the same endpoint and period as the grid, as of the
+  // picked date, kept per ticker for whichever as-of columns are chosen.
+  useEffect(() => {
+    if (!sideAsOf) { setAsOfRows({ loading: false, byTicker: null, error: null }); return }
     let alive = true
     setAsOfRows(s => ({ ...s, loading: true, error: null }))
-    const params = new URLSearchParams({ startDate: globalStart, asOf: asOfDate })
+    const params = new URLSearchParams({ startDate: globalStart, asOf: sideAsOf })
     if (Object.keys(symbolDates).length > 0) params.set('symbolDates', JSON.stringify(symbolDates))
     if (broker && broker !== 'all') params.set('broker', broker)
     fetch(`/api/options-pnl/ytd?${params}`, { credentials: 'include' })
@@ -676,15 +716,12 @@ export default function YTDPositionsPanel({ pnlData = [], broker = 'all', onPick
         if (!alive) return
         if (!json.success) { setAsOfRows({ loading: false, byTicker: null, error: json.error || 'Could not load' }); return }
         const byTicker = {}
-        for (const row of json.byUnderlying || []) {
-          const v = (row.totalRealized || 0) + (row.stockUnrealizedPnL || 0) + (row.stockRealizedPnL || 0) + (row.openUnrealizedPnL || 0)
-          byTicker[row.ticker] = Math.round(v * 100) / 100
-        }
+        for (const row of json.byUnderlying || []) byTicker[row.ticker] = row
         setAsOfRows({ loading: false, byTicker, error: null })
       })
       .catch(e => { if (alive) setAsOfRows({ loading: false, byTicker: null, error: e.message }) })
     return () => { alive = false }
-  }, [asOfDate, globalStart, symbolDates, broker])
+  }, [sideAsOf, globalStart, symbolDates, broker])
   // ...and when the broker tab changes. Stock holdings have to refetch too, or
   // the Shares / Avg Cost / Stock P&L columns would keep showing every broker
   // while the options columns beside them show only the selected one.
@@ -1854,28 +1891,37 @@ Inputs: Net + Open ${fmt(c.netPlusOpen)} at $${spot.toFixed(2)} · ${(c.pos || 0
       ),
       foot: (t) => <span style={{ color: pnlColor(t.net + t.openUnrealizedPnL, isDark), fontWeight: 700, fontSize: 15 }}>{fmt(t.net + t.openUnrealizedPnL)}</span> },
 
-    // As-of comparison. Present only while a date is picked.
-    ...(!asOfDate ? [] : [
-      { key: 'asOfNetPlusOpen', label: `Net+Open ${fmtDate(asOfDate)}`, borderLeft: '2px',
-        title: `Net + Open P&L as of ${fmtDate(asOfDate)}: trades after that date excluded, stock at that day's close, open options a Black–Scholes estimate. The small figure is how far it has moved since.`,
-        cell: (r, c) => {
-          if (asOfRows.loading) return <span style={{ fontSize: 10, color: textMid }}>…</span>
-          const v = asOfRows.byTicker?.[r.ticker]
-          if (v == null) return <span style={{ color: textMid }}>—</span>
-          const d = Number.isFinite(c.netPlusOpen) ? Math.round((c.netPlusOpen - v) * 100) / 100 : null
-          return (
-            <span style={{ display: 'inline-flex', flexDirection: 'column', alignItems: 'flex-end', lineHeight: 1.15 }}>
-              <span style={{ fontWeight: 700, fontSize: 14, color: pnlColor(v, isDark) }}>{fmt(v)}</span>
-              {d != null && <span title="Change since then" style={{ fontSize: 10.5, color: pnlColor(d, isDark) }}>{d >= 0 ? '+' : ''}{fmt(d)} since</span>}
-            </span>
-          )
-        },
-        foot: () => {
-          if (!asOfRows.byTicker) return null
-          const v = Math.round(sorted.reduce((a, r) => a + (asOfRows.byTicker[r.ticker] || 0), 0) * 100) / 100
-          return <span style={{ color: pnlColor(v, isDark), fontWeight: 700, fontSize: 15 }}>{fmt(v)}</span>
-        } },
-    ]),
+    // Side-by-side as-of columns, one per chosen metric, each placed beside its
+    // live column (see NEIGHBOURS). Present only in side mode with a date.
+    // Net + Open is assembled the way the as-of view itself builds it.
+    ...(!sideAsOf ? [] : AS_OF_METRICS.filter(m => asOfSideCols.includes(m.key)).map(m => ({
+      key: `asOf_${m.key}`, label: `${m.short} ${fmtDate(sideAsOf)}`, borderLeft: '2px',
+      title: `${m.label} as of ${fmtDate(sideAsOf)}: trades after that date excluded, stock at that day's close, open options a Black–Scholes estimate. The small figure is the change since.`,
+      cell: (r, c) => {
+        if (asOfRows.loading) return <span style={{ fontSize: 10, color: textMid }}>…</span>
+        const row = asOfRows.byTicker?.[r.ticker]
+        const v = row ? m.then(row) : null
+        if (v == null || !Number.isFinite(v)) return <span style={{ color: textMid }}>—</span>
+        const nowV = m.now(r, c)
+        const d = Number.isFinite(nowV) ? nowV - v : null
+        const show = (x) => m.kind === 'shares' ? Math.round(x).toLocaleString() : fmt(x)
+        return (
+          <span style={{ display: 'inline-flex', flexDirection: 'column', alignItems: 'flex-end', lineHeight: 1.15 }}>
+            <span style={{ fontWeight: m.kind === 'pnl' ? 700 : 500, color: m.kind === 'pnl' ? pnlColor(v, isDark) : text }}>{show(v)}</span>
+            {d != null && Math.abs(d) > 0.004 && <span title="Change since then" style={{ fontSize: 10.5, color: pnlColor(d, isDark) }}>{d >= 0 ? '+' : '−'}{show(Math.abs(d))} since</span>}
+          </span>
+        )
+      },
+      foot: m.kind !== 'pnl' ? undefined : () => {
+        if (!asOfRows.byTicker) return null
+        const v = Math.round(sorted.reduce((a, r) => {
+          const row = asOfRows.byTicker[r.ticker]
+          const x = row ? m.then(row) : null
+          return a + (Number.isFinite(x) ? x : 0)
+        }, 0) * 100) / 100
+        return <span style={{ color: pnlColor(v, isDark), fontWeight: 700, fontSize: 15 }}>{fmt(v)}</span>
+      },
+    }))),
 
     // What-if columns. Present only while a move is selected, so the table is
     // unchanged when it's off.
@@ -2164,7 +2210,7 @@ Inputs: Net + Open ${fmt(c.netPlusOpen)} at $${spot.toFixed(2)} · ${(c.pos || 0
       { keys: ['openExitPnL'], anchor: 'openUnrealizedPnL' },
       { keys: ['openSpreads'], anchor: 'openUnrealizedPnL' },
       { keys: ['stockRealizedAll'], anchor: 'stockPnL' },
-      { keys: ['asOfNetPlusOpen'], anchor: 'netPlusOpen' },
+      ...AS_OF_METRICS.map(m => ({ keys: [`asOf_${m.key}`], anchor: m.anchor })),
       { keys: ['refPrice'], anchor: 'stockPrice' },
     ]
     let ordered = out
@@ -2276,12 +2322,32 @@ Inputs: Net + Open ${fmt(c.netPlusOpen)} at $${spot.toFixed(2)} · ${(c.pos || 0
             type="date"
             value={asOfDate}
             onChange={(e) => setAsOf(e.target.value)}
-            title="Adds a Net + Open column as of this date, next to today's. Clear it (✕ Live) to remove the column."
+            title="Point-in-time view. Full view shows the whole grid as of this date; Side by side keeps the grid live and adds the chosen columns as of this date. ✕ Live clears it."
             style={{
               padding: '5px 8px', borderRadius: '6px', border: `1px solid ${asOfDate ? '#8b5cf6' : border}`,
               background: asOfDate ? (isDark ? '#2e1e47' : '#f3e8ff') : surface, color: text, fontSize: '13px', cursor: 'pointer'
             }}
           />
+          <select value={asOfMode} onChange={(e) => setAsOfMode(e.target.value)}
+            title="Full: the whole grid as of that date. Side by side: the grid stays live and the chosen as-of columns sit next to the live ones."
+            style={{ padding: '5px 6px', borderRadius: 6, border: `1px solid ${asOfDate ? '#8b5cf6' : border}`, background: surface, color: text, fontSize: 12 }}>
+            <option value="full">Full view</option>
+            <option value="side">Side by side</option>
+          </select>
+          {asOfMode === 'side' && (
+            <details style={{ position: 'relative' }}>
+              <summary style={{ listStyle: 'none', cursor: 'pointer', padding: '5px 10px', borderRadius: 6, border: `1px solid ${border}`, fontSize: 12, color: textMid, background: surface }}>
+                Columns ({asOfSideCols.length}) ▾</summary>
+              <div style={{ position: 'absolute', zIndex: 50, top: '110%', left: 0, background: surface, border: `1px solid ${border}`, borderRadius: 8, padding: '6px 10px', boxShadow: '0 6px 20px rgba(0,0,0,.18)', minWidth: 190 }}>
+                {AS_OF_METRICS.map(m => (
+                  <label key={m.key} style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: text, padding: '3px 0', cursor: 'pointer', whiteSpace: 'nowrap' }}>
+                    <input type="checkbox" checked={asOfSideCols.includes(m.key)} onChange={() => toggleAsOfSideCol(m.key)} />
+                    {m.label}
+                  </label>
+                ))}
+              </div>
+            </details>
+          )}
           {asOfRows.error && <span style={{ fontSize: 12, color: '#dc2626' }} title={asOfRows.error}>as-of failed</span>}
           {asOfDate && (
             <button onClick={() => setAsOf('')} title="Back to live"
