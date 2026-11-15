@@ -97,6 +97,25 @@ const AS_OF_METRICS = [
     then: (x) => x.stockCurrentPrice > 0 ? x.stockCurrentPrice : null, now: (r, c) => c.price },
   { key: 'shares', label: 'Shares', short: 'Shares', anchor: 'shares', kind: 'shares',
     then: (x) => x.stockPosition || 0, now: (r, c) => c.pos || 0 },
+  { key: 'avgCost', label: 'Avg Cost', short: 'Avg Cost', anchor: 'avgCost', kind: 'price', group: 'Stock',
+    then: (x) => (x.stockCostUsed > 0 ? x.stockCostUsed : x.stockAvgCost) || null, now: (r, c) => c.avgCost },
+  { key: 'dividends', label: 'Dividends', short: 'Divs', anchor: 'dividends', kind: 'pnl', group: 'Stock',
+    then: (x) => x.dividends || 0, now: (r) => r.dividends || 0 },
+  // Options breakdown -- the parts of Options Total.
+  { key: 'realizedSpreads', label: 'of which Spreads', short: 'Spreads', anchor: 'realizedSpreads', kind: 'pnl', group: 'Options',
+    then: (x) => x.realizedSpreads || 0, now: (r) => r.realizedSpreads || 0 },
+  { key: 'realizedExpired', label: 'of which Expired', short: 'Expired', anchor: 'realizedExpired', kind: 'pnl', group: 'Options',
+    then: (x) => x.realizedExpired || 0, now: (r) => r.realizedExpired || 0 },
+  { key: 'realizedShortCalls', label: 'Short Calls', short: 'Short C', anchor: 'realizedShortCalls', kind: 'pnl', group: 'Options',
+    then: (x) => x.realizedShortCalls || 0, now: (r) => r.realizedShortCalls || 0 },
+  { key: 'realizedLongCalls', label: 'Long Calls', short: 'Long C', anchor: 'realizedLongCalls', kind: 'pnl', group: 'Options',
+    then: (x) => x.realizedLongCalls || 0, now: (r) => r.realizedLongCalls || 0 },
+  { key: 'realizedShortPuts', label: 'Short Puts', short: 'Short P', anchor: 'realizedShortPuts', kind: 'pnl', group: 'Options',
+    then: (x) => x.realizedShortPuts || 0, now: (r) => r.realizedShortPuts || 0 },
+  { key: 'realizedLongPuts', label: 'Long Puts', short: 'Long P', anchor: 'realizedLongPuts', kind: 'pnl', group: 'Options',
+    then: (x) => x.realizedLongPuts || 0, now: (r) => r.realizedLongPuts || 0 },
+  { key: 'openPremium', label: 'Open Premium', short: 'Open Prem', anchor: 'openPremium', kind: 'pnl', group: 'Options',
+    then: (x) => x.openPremium || 0, now: (r) => r.openPremium || 0 },
 ]
 
 const fmtDate = (s) => {
@@ -2339,11 +2358,16 @@ Inputs: Net + Open ${fmt(c.netPlusOpen)} at $${spot.toFixed(2)} · ${(c.pos || 0
               <summary style={{ listStyle: 'none', cursor: 'pointer', padding: '5px 10px', borderRadius: 6, border: `1px solid ${border}`, fontSize: 12, color: textMid, background: surface }}>
                 Columns ({asOfSideCols.length}) ▾</summary>
               <div style={{ position: 'absolute', zIndex: 50, top: '110%', left: 0, background: surface, border: `1px solid ${border}`, borderRadius: 8, padding: '6px 10px', boxShadow: '0 6px 20px rgba(0,0,0,.18)', minWidth: 190 }}>
-                {AS_OF_METRICS.map(m => (
-                  <label key={m.key} style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: text, padding: '3px 0', cursor: 'pointer', whiteSpace: 'nowrap' }}>
+                {AS_OF_METRICS.map((m, i) => (
+                  <React.Fragment key={m.key}>
+                  {m.group && m.group !== AS_OF_METRICS[i - 1]?.group && (
+                    <div style={{ fontSize: 10, fontWeight: 700, color: textMid, textTransform: 'uppercase', letterSpacing: '.05em', margin: '6px 0 2px', borderTop: `1px solid ${border}`, paddingTop: 5 }}>{m.group}</div>
+                  )}
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: text, padding: '3px 0', cursor: 'pointer', whiteSpace: 'nowrap' }}>
                     <input type="checkbox" checked={asOfSideCols.includes(m.key)} onChange={() => toggleAsOfSideCol(m.key)} />
                     {m.label}
                   </label>
+                  </React.Fragment>
                 ))}
               </div>
             </details>
