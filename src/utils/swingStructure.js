@@ -134,6 +134,27 @@ export function describeStructure(st, live = null) {
     detail = bottom ? `Lowest low ${ext}, with no higher low standing.` : `Highest high ${ext}, with no lower high standing.`
     if (st.lastEventFailed) notes.push(`The ${st.lastEvent.side} confirmed ${day(st.lastEvent.timestamp)} failed: price went through ${usd(st.lastEvent.extremePrice)}.`)
   }
+  const bk = st.activeBreak
+  if (bk) {
+    const up = bk.trend === 'up'
+    const text = `${up ? 'Uptrend' : 'Downtrend'} broken ${day(bk.timestamp)}`
+    const why = `Closed at ${usd(bk.price)}, ${up ? 'below the higher low' : 'above the lower high'} ${usd(bk.level)}. Undone by a close ${up ? 'above' : 'below'} ${usd(bk.undoPrice)}.`
+    if (st.phase === 'forming') notes.push(`${text}. ${why}`)
+    else {
+      // Keep what the headline said: a break is a warning, not a new verdict.
+      detail = `${why} ${title}. ${detail}`
+      title = text
+      tone = up ? 'top' : 'bottom'
+    }
+  }
+  for (const [level, s] of [[st.breakBelow, -1], [st.breakAbove, 1]]) {
+    if (level == null) continue
+    const name = s < 0 ? 'Uptrend' : 'Downtrend'
+    const side = s < 0 ? 'below' : 'above'
+    notes.push(live && s * live.close > s * level
+      ? `Trading ${side} ${usd(level)} now; a close there is ${s < 0 ? 'an' : 'a'} ${name.toLowerCase()} break.`
+      : `A close ${side} ${usd(level)} would be ${bk && bk.trend === name.toLowerCase().replace('trend', '') ? 'another' : s < 0 ? 'an' : 'a'} ${name.toLowerCase()} break.`)
+  }
   if (live && (bottom ? live.low < st.extremePrice : live.high > st.extremePrice)) {
     notes.push(`Today has made a new ${bottom ? 'low' : 'high'}.`)
   }
@@ -143,6 +164,49 @@ export function describeStructure(st, live = null) {
     notes.push(`Today broke ${usd(le.extremePrice)}, so the confirmed ${le.side} has failed.`)
   }
   return { title, tone, detail: [detail.trim(), ...notes].join(' ') }
+}
+
+/**
+ * Trend breaks: the early warning that needs no lower high. A close below
+ * the latest swing low, when that was a higher low, breaks the uptrend; a close
+ * above the latest swing high, when that was a lower high, breaks the downtrend.
+ * Once a newer swing low is labelled LL, the old higher low is spent. A straight
+ * drop never bounces enough to make a lower high, so a confirmed top can miss
+ * the whole decline.
+ *
+ * Fires once per swing. Undone by a close back through the extreme the break
+ * came from (`undoPrice`).
+ */
+export function findBreaks(bars, swings) {
+  const at = new Map(swings.map(w => [w.confirmedAt, w]))
+  const breaks = []
+  let high = null
+  let low = null
+  const used = new Set()
+  let open = null
+  for (let i = 0; i < bars.length; i++) {
+    const w = at.get(i)
+    if (w) { if (w.kind === 'high') high = w; else low = w }
+    if (open) {
+      const undone = open.trend === 'up' ? bars[i].close > open.undoPrice : bars[i].close < open.undoPrice
+      if (undone) { open.undoneIndex = i; open = null }
+    }
+    const up = low?.label === 'HL' && !used.has(low) && bars[i].close < low.price
+    const dn = !up && high?.label === 'LH' && !used.has(high) && bars[i].close > high.price
+    if (!up && !dn) continue
+    const level = up ? low : high
+    let undoPrice = up ? -Infinity : Infinity
+    for (let j = level.index; j <= i; j++) {
+      undoPrice = up ? Math.max(undoPrice, bars[j].high) : Math.min(undoPrice, bars[j].low)
+    }
+    used.add(level)
+    open = {
+      trend: up ? 'up' : 'down', index: i, timestamp: bars[i].timestamp, price: bars[i].close,
+      level: level.price, levelTimestamp: level.timestamp, undoPrice, undoneIndex: null,
+    }
+    breaks.push(open)
+  }
+  return breaks
 }
 
 /**
@@ -228,13 +292,27 @@ export function analyzeStructure(rawBars, mult = ATR_MULT) {
     }
   }
 
+  const breaks = findBreaks(bars, swings)
+  const lastBreak = breaks[breaks.length - 1]
+  // A confirmed turn after the break is the later, stronger statement.
+  const activeBreak = lastBreak && lastBreak.undoneIndex == null
+    && !(lastEvent && !lastEvent.failed && lastEvent.index >= lastBreak.index) ? lastBreak : null
+  // Unbroken levels: the closes that would break the trend next.
+  const pending = (kind, label, trend) => {
+    const w = swings.filter(x => x.kind === kind).pop()
+    return w?.label === label && !breaks.some(b => b.trend === trend && b.levelTimestamp === w.timestamp) ? w.price : null
+  }
   const n = bars.length - 1
   const extremePrice = s > 0 ? bars[ext].low : bars[ext].high
   return {
     swings,
     events,
     formed,
+    breaks,
     state: {
+      activeBreak,
+      breakBelow: pending('low', 'HL', 'up'),
+      breakAbove: pending('high', 'LH', 'down'),
       watching: s > 0 ? 'bottom' : 'top',
       phase: hold ? 'forming' : 'trend',
       extremePrice,

@@ -605,7 +605,7 @@ function PriceChart({ symbol, trades, onClose, useServer = false, connected = fa
                 background: showSwings ? '#e0e7ff' : '#f0f0f0', borderRadius: '6px',
                 fontSize: '14px', color: '#666', cursor: 'pointer',
                 border: showSwings ? '1px solid #4f46e5' : '1px solid transparent'
-              }} title="HH/HL = higher high/low, LH/LL = lower high/low. A swing is labelled only after price has reversed 2 ATRs (about two average days' range) from it.">
+              }} title="HH/HL = higher high/low, LH/LL = lower high/low. A swing is labelled only after price has reversed 2 ATRs (about two average days' range) from it. Orange circle = a close through the last higher low or lower high (trend broken). Big drops can happen with no signal.">
                 <input type="checkbox" checked={showSwings} onChange={(e) => setShowSwings(e.target.checked)} />
                 Swings (top/bottom)
               </label>
@@ -717,6 +717,14 @@ function PriceChart({ symbol, trades, onClose, useServer = false, connected = fa
                   {swing ? (
                     <>
                       <strong style={{ color: tone.fg }}>{swing.text.title}.</strong> {swing.text.detail}
+                      {swing.state.activeBreak && (
+                        <div style={{ fontSize: 11.5, color: '#666', marginTop: 2 }}>
+                          {swing.state.activeBreak.trend === 'up'
+                            ? 'Track record (75 stocks, 10 years): after an uptrend break, price fell that same distance (close to undo price) before closing that far up 46% of the time; chance was 44%. It came before the low in 57% of declines of 25% or more, typically with over half the drop already gone.'
+                            : 'Track record (75 stocks, 10 years): after a downtrend break, price rose that same distance (close to undo price) before closing that far down 61% of the time; chance was 62%.'}
+                          {' '}An alert, not a forecast.
+                        </div>
+                      )}
                       {swing.state.phase === 'forming' && (
                         <div style={{ fontSize: 11.5, color: '#666', marginTop: 2 }}>
                           {swing.state.watching === 'bottom'
@@ -1065,6 +1073,25 @@ function PriceChart({ symbol, trades, onClose, useServer = false, connected = fa
                                    position: 'insideTopLeft', fontSize: 10, fill: color }} />
                       )
                     }),
+                    ...swing.breaks.map(b => {
+                      const bar = byDay.get(etDay(b.timestamp))
+                      if (!bar) return null
+                      const color = b.undoneIndex != null ? '#94a3b8' : '#ea580c'
+                      // Text on the latest only; on long ranges the rest are dots.
+                      const latest = b === swing.breaks[swing.breaks.length - 1]
+                      return (
+                        <ReferenceDot key={`bk-${b.timestamp}`} yAxisId="price" x={bar.timestamp} y={b.price}
+                          r={5} fill="white" stroke={color} strokeWidth={2.5} ifOverflow="extendDomain"
+                          label={latest ? { value: `${b.trend === 'up' ? 'Uptrend' : 'Downtrend'} broken${b.undoneIndex != null ? ' (undone)' : ''}`,
+                            position: 'left', fill: color, fontSize: 11, fontWeight: 700 } : undefined} />
+                      )
+                    }),
+                    ...[['Break below', swing.state.breakBelow], ['Break above', swing.state.breakAbove]]
+                      .filter(([, y]) => y != null && y !== swing.state.holdPrice && y !== swing.state.confirmPrice)
+                      .map(([name, y]) => (
+                        <ReferenceLine key={name} yAxisId="price" y={y} stroke="#ea580c" strokeWidth={1.5} strokeDasharray="2 3" ifOverflow="extendDomain"
+                          label={{ value: `${name} ${y.toFixed(2)}`, position: 'insideTopLeft', fill: '#ea580c', fontSize: 10, fontWeight: 700 }} />
+                      )),
                     ...(swing.state.phase === 'forming' ? [['Confirms', swing.state.confirmPrice, '#15803d'], ['Cancels', swing.state.holdPrice, '#b91c1c']] : [])
                       .map(([name, y, color]) => (
                         <ReferenceLine key={name} yAxisId="price" y={y} stroke={color} strokeWidth={1.5} strokeDasharray="8 3" ifOverflow="extendDomain"

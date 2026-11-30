@@ -67,6 +67,32 @@ assert.equal(a.state.lastEvent.side, 'top')
 assert.equal(a.state.watching, 'bottom')
 assert.equal(a.state.extremePrice, 117.5)
 
+// Trend break: a straight drop from the high has no lower high, so no top can
+// confirm, but the close under the last higher low still flags it.
+const rise = [110, 100, 130, 115, 150]
+a = analyzeStructure(path(...rise, 146))
+assert.equal(a.state.breakBelow, 114.5)
+assert.equal(a.state.activeBreak, null)
+assert.match(describeStructure(a.state).detail, /A close below \$114\.50 would be an uptrend break/)
+assert.match(describeStructure(a.state, { low: 112, high: 120, close: 113 }).detail, /Trading below \$114\.50 now/)
+const drop = path(...rise, 101)
+a = analyzeStructure(drop)
+assert.equal(a.events.some(e => e.side === 'top'), false)
+assert.deepEqual([a.state.activeBreak.trend, a.state.activeBreak.level, a.state.activeBreak.undoPrice], ['up', 114.5, 150.5])
+assert.ok(a.state.activeBreak.price < 114.5)
+assert.match(describeStructure(a.state).title, /^Uptrend broken/)
+assert.equal(a.state.breakBelow, null)
+// Fires once, and is undone by a close through the old high.
+assert.equal(a.breaks.filter(b => b.trend === 'up').length, 1)
+assert.ok(analyzeStructure(path(...rise, 101, 156)).breaks.find(b => b.trend === 'up').undoneIndex != null)
+assert.equal(analyzeStructure(mirror(drop)).state.activeBreak.trend, 'down')
+// No hindsight.
+for (let n = 30; n < long.length; n++) {
+  const p = analyzeStructure(long.slice(0, n))
+  const key = (bs) => bs.map(b => [b.index, b.trend, b.level, b.undoPrice])
+  if (p) assert.deepEqual(key(p.breaks), key(full.breaks.filter(b => b.index < n)))
+}
+
 assert.equal(analyzeStructure([]), null)
 
 // Today's bar is set aside until 4pm ET.
