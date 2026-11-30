@@ -605,7 +605,7 @@ function PriceChart({ symbol, trades, onClose, useServer = false, connected = fa
                 background: showSwings ? '#e0e7ff' : '#f0f0f0', borderRadius: '6px',
                 fontSize: '14px', color: '#666', cursor: 'pointer',
                 border: showSwings ? '1px solid #4f46e5' : '1px solid transparent'
-              }} title="HH/HL = higher high/low, LH/LL = lower high/low. A swing is labelled only after price has reversed 2 ATRs (about two average days' range) from it. Orange circle = a close through the last higher low or lower high (trend broken). Big drops can happen with no signal.">
+              }} title="HH/HL = higher high/low, LH/LL = lower high/low. A swing is labelled only after price has reversed 2 ATRs (about two average days' range) from it. Magenta circle = a close through the last higher low or lower high (trend broken). Big drops can happen with no signal.">
                 <input type="checkbox" checked={showSwings} onChange={(e) => setShowSwings(e.target.checked)} />
                 Swings (top/bottom)
               </label>
@@ -1076,7 +1076,7 @@ function PriceChart({ symbol, trades, onClose, useServer = false, connected = fa
                     ...swing.breaks.map(b => {
                       const bar = byDay.get(etDay(b.timestamp))
                       if (!bar) return null
-                      const color = b.undoneIndex != null ? '#94a3b8' : '#ea580c'
+                      const color = b.undoneIndex != null ? '#94a3b8' : '#c026d3'
                       // Text on the latest only; on long ranges the rest are dots.
                       const latest = b === swing.breaks[swing.breaks.length - 1]
                       return (
@@ -1086,11 +1086,11 @@ function PriceChart({ symbol, trades, onClose, useServer = false, connected = fa
                             position: 'left', fill: color, fontSize: 11, fontWeight: 700 } : undefined} />
                       )
                     }),
-                    ...[['Break below', swing.state.breakBelow], ['Break above', swing.state.breakAbove]]
+                    ...[['BREAKDOWN below', swing.state.breakBelow], ['BREAKOUT above', swing.state.breakAbove]]
                       .filter(([, y]) => y != null && y !== swing.state.holdPrice && y !== swing.state.confirmPrice)
                       .map(([name, y]) => (
-                        <ReferenceLine key={name} yAxisId="price" y={y} stroke="#ea580c" strokeWidth={1.5} strokeDasharray="2 3" ifOverflow="extendDomain"
-                          label={{ value: `${name} ${y.toFixed(2)}`, position: 'insideTopLeft', fill: '#ea580c', fontSize: 10, fontWeight: 700 }} />
+                        <ReferenceLine key={name} yAxisId="price" y={y} stroke="#c026d3" strokeWidth={1.5} strokeDasharray="2 3" ifOverflow="extendDomain"
+                          label={{ value: `${name} ${y.toFixed(2)}`, position: 'insideTopLeft', fill: '#c026d3', fontSize: 10, fontWeight: 700 }} />
                       )),
                     ...(swing.state.phase === 'forming' ? [['Confirms', swing.state.confirmPrice, '#15803d'], ['Cancels', swing.state.holdPrice, '#b91c1c']] : [])
                       .map(([name, y, color]) => (
