@@ -25,6 +25,7 @@ import { RISK_FREE_RATE, bsCall, impliedVol, impliedVolCall, repriceFromClose } 
 import { captureDue, etClock, bookIsCurrent, parseNasdaqBook, quotesForLegs } from './utils/optionCloses.js'
 import { optionsRange } from './utils/optionsRange.js'
 import { indexQuote } from './utils/indexQuote.js'
+import { emptyLongPuts, bookLongPut } from './utils/longPuts.js'
 import { parseNasdaqChain, weeklyExpiries, sessionsUntil, buildCallSpreads, pickSpreads, listedWidths, fadeStats, callExposure } from './utils/callSpreads.js'
 import { parseWebullOrders } from './services/webullParser.js'
 import { parseSchwabTransactions } from './services/schwabParser.js'
@@ -4260,7 +4261,13 @@ app.get('/api/options-pnl/ytd', requireAuth, async (req, res) => {
           else entry.realizedLongCalls += t._realizedPnl
         } else if (optionType === 'put') {
           if (t._closingShort) entry.realizedShortPuts += t._realizedPnl
-          else entry.realizedLongPuts += t._realizedPnl
+          else {
+            entry.realizedLongPuts += t._realizedPnl
+            bookLongPut(entry.longPutSplit ||= emptyLongPuts(), {
+              code: tc, pnl: t._realizedPnl, cost: t._costBasis, proceeds: t._proceeds,
+              contracts: t._matchedContracts, spreadLeg: !!t._spreadLeg,
+            })
+          }
         }
       }
     })
@@ -4554,6 +4561,7 @@ app.get('/api/options-pnl/ytd', requireAuth, async (req, res) => {
             shortPuts: r2(e.realizedShortPuts || 0),
             longPuts: r2(e.realizedLongPuts || 0),
           },
+          longPutSplit: e.longPutSplit || null,
           // A SUBSET of totalRealized, not a separate term of Net.
           realizedExpired: r2(e.realizedExpired),
           optionsThisWeek: r2(e.optionsThisWeek),

@@ -8,6 +8,8 @@ import OptionPayoffChart from './OptionPayoffChart'
 import { pairSpreads } from '../utils/pairSpreads'
 import { fetchShared, brokerQuery, withQuery } from '../services/dashData'
 import { tickerStatus, statusTitle } from '../utils/positionStatus'
+import { addLongPuts } from '../../server/utils/longPuts'
+import LongPutsCell from './LongPutsCell'
 import { prepareLeg, projectedPnl, breakevenPrice } from '../utils/optionMath'
 
 // Where a mark came from, in words. The market/model verdict beside this says
@@ -1036,6 +1038,7 @@ export default function YTDPositionsPanel({ pnlData = [], broker = 'all', onPick
       realizedLongCalls: acc.realizedLongCalls + (r.realizedLongCalls || 0),
       realizedShortPuts: acc.realizedShortPuts + (r.realizedShortPuts || 0),
       realizedLongPuts: acc.realizedLongPuts + (r.realizedLongPuts || 0),
+      longPutSplit: addLongPuts(acc.longPutSplit, r.longPutSplit),
       totalRealized: acc.totalRealized + (r.totalRealized || 0),
       realizedExpired: acc.realizedExpired + (r.realizedExpired || 0),
       shortCallsThisWeek: acc.shortCallsThisWeek + (r.shortCallsThisWeek || 0),
@@ -1418,8 +1421,10 @@ export default function YTDPositionsPanel({ pnlData = [], broker = 'all', onPick
       foot: (t) => <span style={{ color: pnlColor(t.realizedShortPuts, isDark), fontWeight: 700 }}>{fmt(t.realizedShortPuts)}</span> },
 
     { key: 'realizedLongPuts', label: 'Long Puts', sort: 'realizedLongPuts', title: 'Realized P&L from long puts (protective puts bought)',
-      cell: (r) => <span style={{ color: pnlColor(r.realizedLongPuts, isDark), fontWeight: 600 }}>{fmt(r.realizedLongPuts)}</span>,
-      foot: (t) => <span style={{ color: pnlColor(t.realizedLongPuts, isDark), fontWeight: 700 }}>{fmt(t.realizedLongPuts)}</span> },
+      cell: (r) => <LongPutsCell name={r.ticker} value={r.realizedLongPuts} split={r.longPutSplit} shortPuts={r.realizedShortPuts} spreadPuts={r.realizedSpreadPuts}
+        period={fmtDate(r.startDate)} isDark={isDark} fmt={fmt} pnlColor={pnlColor} />,
+      foot: (t) => <LongPutsCell total name="All names shown" value={t.realizedLongPuts} split={t.longPutSplit} shortPuts={t.realizedShortPuts} spreadPuts={t.realizedSpreadPuts}
+        isDark={isDark} fmt={fmt} pnlColor={pnlColor} /> },
 
     { key: 'totalRealized', label: 'Options Total', sort: 'totalRealized',
       cell: (r) => r.optionSplit
