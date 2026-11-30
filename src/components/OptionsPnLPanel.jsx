@@ -1,25 +1,21 @@
 import React, { useState, useEffect } from 'react'
 import { useTheme } from '../contexts/ThemeContext'
 import { getPref, setPref, subscribePrefs } from '../services/prefs'
+import { vixBand, ANY_DAY } from '../utils/vixBands'
 import IntradayChart, { RSIBadge } from './IntradayChart'
 import PutStrikeCalculator from './PutStrikeCalculator'
 import AverageDownCalculator from './AverageDownCalculator'
 import OptionPayoffChart from './OptionPayoffChart'
 
-// VIX: >30 = high fear, 20-30 = elevated, 15-20 = normal, <15 = complacent
 function vixColor(v) {
   if (v == null) return '#888'
   if (v >= 30) return '#ef4444'
   if (v >= 20) return '#f59e0b'
-  if (v >= 15) return '#94a3b8'
+  if (v >= 16) return '#94a3b8'
   return '#22c55e'
 }
 function vixLabel(v) {
-  if (v == null) return ''
-  if (v >= 30) return 'High Fear'
-  if (v >= 20) return 'Elevated'
-  if (v >= 15) return 'Normal'
-  return 'Complacent'
+  return vixBand(v)?.label || ''
 }
 
 // CBOE SKEW Index (^SKEW): measures tail risk / demand for downside protection
@@ -60,6 +56,12 @@ function MarketPulse({ isDark }) {
 
   const vix = pulse?.vix
   const pcr = pulse?.pcr
+  const band = vixBand(vix?.price)
+  const change = (q) => q.changePct == null ? null : (
+    <span style={{ color: q.changePct >= 0 ? '#ef4444' : '#22c55e', marginLeft: '3px', fontSize: '10px' }}>
+      {q.changePct >= 0 ? '▲' : '▼'}{Math.abs(q.changePct)}%
+    </span>
+  )
 
   return (
     <div style={{ display: 'flex', gap: '12px', alignItems: 'center', flexWrap: 'wrap', marginBottom: '10px',
@@ -68,23 +70,27 @@ function MarketPulse({ isDark }) {
       border: `1px solid ${border}` }}>
       <span style={{ color: textMid, fontWeight: '600', fontSize: '10px', textTransform: 'uppercase', letterSpacing: '0.05em' }}>Market Pulse</span>
       {vix ? (
-        <span title={`VIX: ${vixLabel(vix.price)} | ${vix.changePct >= 0 ? '+' : ''}${vix.changePct}% today`}>
+        <span title={`VIX ${vix.price}: ${vixLabel(vix.price)}${vix.changePct != null ? `, ${vix.changePct >= 0 ? '+' : ''}${vix.changePct}% from the prior close (${vix.prevClose})` : ''}. It tells how big the moves tend to be, not which way: since 2006 the S&P 500 ended higher over 20 sessions ${band?.up}% of the time at this level, ${ANY_DAY.up}% on any day.`}>
           <span style={{ color: textMid }}>VIX </span>
           <span style={{ color: vixColor(vix.price), fontWeight: '700' }}>{vix.price}</span>
-          <span style={{ color: vix.changePct >= 0 ? '#ef4444' : '#22c55e', marginLeft: '3px', fontSize: '10px' }}>
-            {vix.changePct >= 0 ? '▲' : '▼'}{Math.abs(vix.changePct)}%
+          {change(vix)}
+          <span style={{ color: textMid, marginLeft: '4px', fontSize: '10px' }}>
+            ({vixLabel(vix.price)}{vix.percentile != null ? `, above ${vix.percentile}% of the past year` : ''})
           </span>
-          <span style={{ color: textMid, marginLeft: '4px', fontSize: '10px' }}>({vixLabel(vix.price)})</span>
+          {band && (
+            <span style={{ color: textMid, marginLeft: '6px', fontSize: '10px' }}>
+              S&amp;P next 20 sessions at {band.range}: fell 5%+ along the way <b style={{ color: band.drop5 >= 30 ? '#ef4444' : undefined }}>{band.drop5}%</b>,
+              {' '}ended up 5%+ <b>{band.rise5}%</b> (any day {ANY_DAY.drop5}% / {ANY_DAY.rise5}%){band.rare ? ', few cases' : ''}
+            </span>
+          )}
         </span>
       ) : <span style={{ color: textMid }}>VIX —</span>}
       <span style={{ color: border }}>|</span>
       {pcr ? (
-        <span title={`CBOE SKEW Index: ${pcrLabel(pcr.ratio)} | >130 = high tail risk, <110 = calm`}>
+        <span title={`CBOE SKEW Index: ${pcrLabel(pcr.ratio)} | >130 = high tail risk, <110 = calm${pcr.asOf ? ` | as of ${pcr.asOf}` : ""}`}>
           <span style={{ color: textMid }}>SKEW </span>
           <span style={{ color: pcrColor(pcr.ratio), fontWeight: '700' }}>{pcr.ratio}</span>
-          <span style={{ color: pcr.changePct >= 0 ? '#ef4444' : '#22c55e', marginLeft: '3px', fontSize: '10px' }}>
-            {pcr.changePct >= 0 ? '▲' : '▼'}{Math.abs(pcr.changePct)}%
-          </span>
+          {change(pcr)}
           <span style={{ color: textMid, marginLeft: '4px', fontSize: '10px' }}>({pcrLabel(pcr.ratio)})</span>
         </span>
       ) : <span style={{ color: textMid }}>SKEW —</span>}

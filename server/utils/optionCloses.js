@@ -17,13 +17,13 @@ export function etClock(now = new Date()) {
 
 /**
  * Is a capture due? Every 30 minutes through the session so an outage near the
- * close still leaves something, then every 3 from 3:50 so the last is a close.
+ * close still leaves something, then every 2 from 3:50 so the last is a close.
  */
 export function captureDue(now, lastAtMs) {
   const { mins, weekday } = etClock(now)
   if (weekday === 'Sat' || weekday === 'Sun') return false
   if (mins < 9 * 60 + 40 || mins >= 16 * 60) return false
-  const gap = mins >= 15 * 60 + 50 ? 3 : 30
+  const gap = mins >= 15 * 60 + 50 ? 2 : 30
   return !lastAtMs || now.getTime() - lastAtMs >= gap * 60000 - 5000
 }
 

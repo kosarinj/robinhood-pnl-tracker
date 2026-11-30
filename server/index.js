@@ -24,6 +24,7 @@ import { calculateRSI, calculateEMA, calculateStochastic } from './services/tech
 import { RISK_FREE_RATE, bsCall, impliedVol, impliedVolCall, repriceFromClose } from './utils/blackScholes.js'
 import { captureDue, etClock, bookIsCurrent, parseNasdaqBook, quotesForLegs } from './utils/optionCloses.js'
 import { optionsRange } from './utils/optionsRange.js'
+import { indexQuote } from './utils/indexQuote.js'
 import { parseNasdaqChain, weeklyExpiries, sessionsUntil, buildCallSpreads, pickSpreads, listedWidths, fadeStats, callExposure } from './utils/callSpreads.js'
 import { parseWebullOrders } from './services/webullParser.js'
 import { parseSchwabTransactions } from './services/schwabParser.js'
@@ -6153,11 +6154,12 @@ async function captureQuoteCloses() {
     const { date } = etClock()
     const byTicker = heldOptionLegs(databaseService.getAllUsers().map(u => u.id), date)
     const s = { wanted: 0, saved: 0, twoSided: 0, missing: 0, tickersFailed: 0, lastError: null }
-    const queue = [...byTicker]
+    let queue = [...byTicker]
+    for (const [, legs] of queue) s.wanted += legs.length
+    let failed = []
     const worker = async () => {
       while (queue.length) {
         const [ticker, legs] = queue.shift()
-        s.wanted += legs.length
         try {
           const days = legs.map(l => l.expiry).sort()
           const book = await fetchOptionBook(ticker, days[0], days[days.length - 1])
@@ -6172,13 +6174,24 @@ async function captureQuoteCloses() {
           s.twoSided += found.filter(f => f.mid != null).length
           s.missing += missing.length
         } catch (e) {
-          s.tickersFailed++
+          failed.push([ticker, legs])
           s.lastError = e.message
           console.warn(`quote close ${ticker}:`, e.message)
         }
       }
     }
+    // One refused request shouldn't cost a name its closing price. Slower and one
+    // at a time on the retries, in case it was refused for asking too fast.
     await Promise.all([worker(), worker(), worker()])
+    for (const waitMs of [1500, 5000]) {
+      if (!failed.length) break
+      await new Promise(r => setTimeout(r, waitMs))
+      queue = failed
+      failed = []
+      await worker()
+    }
+    s.tickersFailed = failed.length
+    if (!failed.length) s.lastError = null
     Object.assign(quoteCloseStatus, s)
     console.log(`Quote closes: ${s.saved}/${s.wanted} saved, ${s.tickersFailed} names failed`)
   } catch (e) {
@@ -10311,29 +10324,28 @@ app.delete('/api/dca-schedule/:id', requireAuth, (req, res) => {
 })
 
 // Market-wide sentiment: VIX + CBOE SKEW (replaces ^PCCE which Yahoo retired)
+let marketPulseCache = null
 app.get('/api/market-pulse', requireAuth, async (req, res) => {
+  if (marketPulseCache && Date.now() - marketPulseCache.at < 60000) return res.json(marketPulseCache.body)
   const YF_HEADERS = {
     'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
     'Accept': 'application/json',
   }
   const fetchIndex = async (sym) => {
     try {
-      const url = `https://query2.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sym)}?range=5d&interval=1d`
+      const url = `https://query2.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sym)}?range=2y&interval=1d`
       const r = await axios.get(url, { timeout: 8000, headers: YF_HEADERS })
-      const meta = r.data?.chart?.result?.[0]?.meta
-      if (!meta) return null
-      const price = meta.regularMarketPrice
-      const prev  = meta.chartPreviousClose
-      const changePct = prev ? Math.round((price - prev) / prev * 10000) / 100 : 0
-      return { price: Math.round(price * 100) / 100, changePct, prevClose: Math.round(prev * 100) / 100 }
+      return indexQuote(r.data?.chart?.result?.[0])
     } catch { return null }
   }
 
   try {
     const [vix, skew] = await Promise.all([fetchIndex('^VIX'), fetchIndex('^SKEW')])
     // Keep pcr key for frontend compatibility, but now carries SKEW data
-    const pcr = skew ? { ratio: skew.price, changePct: skew.changePct, prevClose: skew.prevClose } : null
-    res.json({ success: true, vix, pcr, skewMode: true })
+    const pcr = skew ? { ratio: skew.price, changePct: skew.changePct, prevClose: skew.prevClose, asOf: skew.asOf } : null
+    const body = { success: true, vix, pcr, skewMode: true }
+    if (vix) marketPulseCache = { at: Date.now(), body }
+    res.json(body)
   } catch (error) {
     res.status(500).json({ success: false, error: error.message })
   }

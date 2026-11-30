@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react'
 import { createPortal } from 'react-dom'
 import { useTheme } from '../contexts/ThemeContext'
 import { getPref, setPref } from '../services/prefs'
+import { vixBand, VIX_BANDS } from '../utils/vixBands'
 
 /**
  * Names in the book up $2/3/4/5 today, and the weekly $0.50 / $1 call credit
@@ -27,6 +28,7 @@ export default function CallSpreadPill({ broker, onPickTicker }) {
   const [fullErr, setFullErr] = useState('')
   const [open, setOpen] = useState(false)
   const [tick, setTick] = useState(0)
+  const [vix, setVix] = useState(null)
   const btnRef = useRef(null)
   const boxRef = useRef(null)
   const [anchor, setAnchor] = useState(null)
@@ -73,6 +75,16 @@ export default function CallSpreadPill({ broker, onPickTicker }) {
     const t = setInterval(load, 90000)
     return () => { off = true; clearInterval(t) }
   }, [open, min, broker, tick])
+
+  // Context only, so a failure just leaves the line out.
+  useEffect(() => {
+    if (!open) return
+    let off = false
+    get('/api/market-pulse').then(j => { if (!off) setVix(j.vix) }).catch(() => { if (!off) setVix(null) })
+    return () => { off = true }
+  }, [open, tick])
+  const band = vixBand(vix?.price)
+  const vixHot = vix?.price >= 30
 
   useEffect(() => {
     if (!open) return
@@ -194,6 +206,14 @@ export default function CallSpreadPill({ broker, onPickTicker }) {
           {moves && moves.session !== 'regular' && (
             <div style={{ fontSize: 11.5, color: ACCENT, marginBottom: 6 }}>
               The options market is closed. Credits and odds are from the last session and will differ when it opens.
+            </div>
+          )}
+          {band && (
+            <div style={{ fontSize: 11.5, color: vixHot ? bad : mid, fontWeight: vixHot ? 700 : 400, marginBottom: 6 }}>
+              VIX {vix.price}{vix.changePct != null ? ` (${vix.changePct >= 0 ? '+' : ''}${vix.changePct}%)` : ''}: at {band.range}, about {band.stockUp5}% of
+              stocks were up 5%+ four sessions later and {band.stockUp10}% were up 10%+
+              {band.max > 16 ? ` (${VIX_BANDS[0].stockUp5}% and ${VIX_BANDS[0].stockUp10}% when VIX is under 16)` : ''}.
+              {vixHot ? ' Sharp rallies are most common here, the worst case for a sold call.' : ''}
             </div>
           )}
           {fullErr && <div style={{ fontSize: 12, color: bad }}>Could not load spreads: {fullErr}</div>}
