@@ -93,6 +93,23 @@ for (let n = 30; n < long.length; n++) {
   if (p) assert.deepEqual(key(p.breaks), key(full.breaks.filter(b => b.index < n)))
 }
 
+// A bar closing well past the turn level makes the swing; closing short of it doesn't.
+const sunk = path(...rise, 101)
+const t = analyzeStructure(sunk).state.turn
+assert.equal(t.kind, 'bounce')
+const bar = (c) => ({ ...sunk[sunk.length - 1], low: t.extreme + 0.5, high: c + 0.1, close: c, timestamp: sunk[sunk.length - 1].timestamp + 86400000 })
+const count = (bs) => analyzeStructure(bs).swings.length
+assert.equal(count([...sunk, bar(t.price - 1)]), count(sunk))
+assert.equal(count([...sunk, bar(t.price + 3)]), count(sunk) + 1)
+assert.match(describeStructure(analyzeStructure(sunk).state).detail, /No breakout or breakdown level now: .*was a higher high and .*has already been broken\. Bounce starts on a close above about/)
+assert.equal(analyzeStructure(mirror(sunk)).state.turn.kind, 'pullback')
+// Never shown beside a real level.
+for (let k = 30; k < long.length; k++) {
+  const st = analyzeStructure(long.slice(0, k))?.state
+  if (st?.turn) assert.ok(st.breakBelow == null && st.breakAbove == null && st.phase !== 'forming')
+  else if (st) assert.ok(st.breakBelow != null || st.breakAbove != null || st.phase === 'forming')
+}
+
 assert.equal(analyzeStructure([]), null)
 
 // Today's bar is set aside until 4pm ET.

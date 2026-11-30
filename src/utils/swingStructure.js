@@ -73,6 +73,23 @@ export function findSwings(bars, mult = ATR_MULT) {
   return swings
 }
 
+/**
+ * Where the current leg would count as having turned: the close that would make
+ * its extreme the next swing. Approximate, since the bar that does it also moves
+ * the ATR.
+ */
+export function pendingTurn(bars, swings, mult = ATR_MULT) {
+  const w = swings[swings.length - 1]
+  if (!w) return null
+  const n = bars.length - 1
+  const rising = w.kind === 'low'
+  const ext = w.index < n ? (rising ? highestSince : lowestSince)(bars, w.index + 1, n) : n
+  const need = atrSeries(bars)[n] * mult
+  return rising
+    ? { kind: 'pullback', price: bars[ext].high - need, extreme: bars[ext].high, timestamp: bars[ext].timestamp }
+    : { kind: 'bounce', price: bars[ext].low + need, extreme: bars[ext].low, timestamp: bars[ext].timestamp }
+}
+
 function lowestSince(bars, from, to) {
   let k = from
   for (let j = from; j <= to; j++) if (bars[j].low <= bars[k].low) k = j
@@ -154,6 +171,21 @@ export function describeStructure(st, live = null) {
     notes.push(live && s * live.close > s * level
       ? `Trading ${side} ${usd(level)} now; a close there is ${s < 0 ? 'an' : 'a'} ${name.toLowerCase()} break.`
       : `A close ${side} ${usd(level)} would be ${bk && bk.trend === name.toLowerCase().replace('trend', '') ? 'another' : s < 0 ? 'an' : 'a'} ${name.toLowerCase()} break.`)
+  }
+  if (st.turn) {
+    // No break line to draw. Say why, so it doesn't read as a missing one.
+    const { high, low } = st.lastSwings
+    const why = [
+      high && `the last swing high ${usd(high.price)} ${high.label === 'LH' ? 'has already been broken' : high.label === 'HH' ? 'was a higher high' : 'has nothing to compare with'}`,
+      low && `the last swing low ${usd(low.price)} ${low.label === 'HL' ? 'has already been broken' : low.label === 'LL' ? 'was a lower low' : 'has nothing to compare with'}`,
+    ].filter(Boolean).join(' and ')
+    const bounce = st.turn.kind === 'bounce'
+    notes.push(`No breakout or breakdown level now: ${why}.`)
+    notes.push(`${bounce ? 'Bounce' : 'Pullback'} starts on a close ${bounce ? 'above' : 'below'} about ${usd(st.turn.price)}, which would make ${usd(st.turn.extreme)} a swing ${bounce ? 'low' : 'high'}.`)
+    const newExtreme = live && (bounce ? live.low < st.turn.extreme : live.high > st.turn.extreme)
+    if (live && !newExtreme && (bounce ? live.close >= st.turn.price : live.close <= st.turn.price)) {
+      notes.push('Trading past it now, but it only counts if it closes there.')
+    }
   }
   if (live && (bottom ? live.low < st.extremePrice : live.high > st.extremePrice)) {
     notes.push(`Today has made a new ${bottom ? 'low' : 'high'}.`)
@@ -302,6 +334,9 @@ export function analyzeStructure(rawBars, mult = ATR_MULT) {
     const w = swings.filter(x => x.kind === kind).pop()
     return w?.label === label && !breaks.some(b => b.trend === trend && b.levelTimestamp === w.timestamp) ? w.price : null
   }
+  const breakBelow = pending('low', 'HL', 'up')
+  const breakAbove = pending('high', 'LH', 'down')
+  const lastOf = (kind) => swings.filter(w => w.kind === kind).pop() || null
   const n = bars.length - 1
   const extremePrice = s > 0 ? bars[ext].low : bars[ext].high
   return {
@@ -311,8 +346,11 @@ export function analyzeStructure(rawBars, mult = ATR_MULT) {
     breaks,
     state: {
       activeBreak,
-      breakBelow: pending('low', 'HL', 'up'),
-      breakAbove: pending('high', 'LH', 'down'),
+      breakBelow,
+      breakAbove,
+      lastSwings: { high: lastOf('high'), low: lastOf('low') },
+      // Only when there is no break line and nothing forming, i.e. no line at all.
+      turn: breakBelow == null && breakAbove == null && !hold ? pendingTurn(bars, swings, mult) : null,
       watching: s > 0 ? 'bottom' : 'top',
       phase: hold ? 'forming' : 'trend',
       extremePrice,

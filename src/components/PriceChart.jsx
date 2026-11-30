@@ -725,6 +725,14 @@ function PriceChart({ symbol, trades, onClose, useServer = false, connected = fa
                           {' '}An alert, not a forecast.
                         </div>
                       )}
+                      {swing.state.turn && (
+                        <div style={{ fontSize: 11.5, color: '#666', marginTop: 2 }}>
+                          {swing.state.turn.kind === 'bounce'
+                            ? 'Track record (75 stocks, 10 years): once a bounce like this started, price rose that same distance again before giving it back 55% of the time; chance was 55%.'
+                            : 'Track record (75 stocks, 10 years): once a pullback like this started, price fell that same distance again before making it back 46% of the time; chance was 44%.'}
+                          {' '}A marker, not a signal.
+                        </div>
+                      )}
                       {swing.state.phase === 'forming' && (
                         <div style={{ fontSize: 11.5, color: '#666', marginTop: 2 }}>
                           {swing.state.watching === 'bottom'
@@ -1092,6 +1100,10 @@ function PriceChart({ symbol, trades, onClose, useServer = false, connected = fa
                         <ReferenceLine key={name} yAxisId="price" y={y} stroke="#c026d3" strokeWidth={1.5} strokeDasharray="2 3" ifOverflow="extendDomain"
                           label={{ value: `${name} ${y.toFixed(2)}`, position: 'insideTopLeft', fill: '#c026d3', fontSize: 10, fontWeight: 700 }} />
                       )),
+                    ...(swing.state.turn ? [swing.state.turn] : []).map(t => (
+                      <ReferenceLine key="turn" yAxisId="price" y={t.price} stroke="#64748b" strokeWidth={1} strokeDasharray="6 4" ifOverflow="extendDomain"
+                        label={{ value: `${t.kind === 'bounce' ? 'Bounce' : 'Pullback'} starts ~${t.price.toFixed(2)}`, position: 'insideBottomLeft', fill: '#64748b', fontSize: 10, fontWeight: 700 }} />
+                    )),
                     ...(swing.state.phase === 'forming' ? [['Confirms', swing.state.confirmPrice, '#15803d'], ['Cancels', swing.state.holdPrice, '#b91c1c']] : [])
                       .map(([name, y, color]) => (
                         <ReferenceLine key={name} yAxisId="price" y={y} stroke={color} strokeWidth={1.5} strokeDasharray="8 3" ifOverflow="extendDomain"
