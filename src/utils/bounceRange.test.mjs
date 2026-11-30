@@ -23,6 +23,7 @@ const h = buildHistory([{ name: 'X', bars: series(...flat, 80, 60, 40, 46, ...af
 assert.equal(h.n, 1)
 assert.equal(h.prog[50], Math.round((70.5 - 46) / (100.5 - 46) * 1000) / 1000)
 assert.deepEqual([h.newLow, h.regained, h.up], [100, 100, 100])
+assert.deepEqual(h.deep, [0.051, 0.051, 0.051]) // 39.5 -> 37.5
 // No future, no case.
 assert.deepEqual(buildHistory([{ name: 'X', bars: series(...flat, 80, 60, 40, 46) }]), {})
 
@@ -40,6 +41,8 @@ for (const c of [44, 46, 49, 52, 58, 68]) {
   assert.ok(x.range[0] >= c, String(c))
   x.levels.filter(l => !l.reached).forEach((l, i, a) => assert.ok(i === 0 || l.near <= a[i - 1].near))
 }
+// Lower lows are lower, deepest first.
+for (const l of o.lows) assert.ok(l[0] < l[1] && l[1] <= l[2] && l[2] <= o.low)
 // Too few cases: nothing quoted.
 const thin = { '0.5-1|0.1-0.25': { 63: { ...history.cells['0.5-1|0.1-0.25'][63], n: 39 } } }
 assert.equal(bounceOutlook(series(...flat, 80, 60, 40, 46), thin).range, null)
