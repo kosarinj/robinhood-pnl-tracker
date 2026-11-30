@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react'
+import React, { useState, useEffect, useMemo } from 'react'
 import {
   ComposedChart,
   Line,
@@ -10,10 +10,12 @@ import {
   Legend,
   ResponsiveContainer,
   Scatter,
-  ReferenceLine
+  ReferenceLine,
+  ReferenceDot
 } from 'recharts'
 import { fetchHistoricalPrices } from '../utils/yahooFinance'
 import { addIndicators } from '../utils/technicalIndicators'
+import { analyzeStructure, describeStructure, splitLiveBar, etDay } from '../utils/swingStructure'
 import { socketService } from '../services/socketService'
 import { getPref } from '../services/prefs'
 
@@ -28,6 +30,12 @@ const PNL_SERIES = [
 // As-of rows for past days don't change; keep them for the session so
 // reopening a chart is instant.
 const asOfCache = new Map()
+const SWING_TONE = {
+  bottom: { fg: '#15803d', bg: '#f0fdf4' },
+  top: { fg: '#b91c1c', bg: '#fef2f2' },
+  forming: { fg: '#92400e', bg: '#fffbeb' },
+  trend: { fg: '#475569', bg: '#f8fafc' },
+}
 const money = (v) => `${v < 0 ? '−' : ''}$${Math.abs(Math.round(v)).toLocaleString('en-US')}`
 
 function PriceChart({ symbol, trades, onClose, useServer = false, connected = false, broker = 'all' }) {
@@ -37,7 +45,7 @@ function PriceChart({ symbol, trades, onClose, useServer = false, connected = fa
   const [error, setError] = useState(null)
   const [chartReady, setChartReady] = useState(false)
   const [supportResistanceLevels, setSupportResistanceLevels] = useState([])
-  // Opens with Fibonacci and RSI only — everything else off. Four overlays at
+  // Opens with Fibonacci, RSI and Swings only — everything else off. Four overlays at
   // once buried the price line they're drawn over.
   const [showSupportResistance, setShowSupportResistance] = useState(false)
   const [showFib, setShowFib] = useState(true)
@@ -130,6 +138,27 @@ function PriceChart({ symbol, trades, onClose, useServer = false, connected = fa
     })()
     return () => { cancelled = true }
   }, [anyPnl, symbol, broker, rawData])
+  // Swing structure reads its own two years of daily bars, whatever range is on
+  // screen: otherwise switching 3M to 1Y would change whether a bottom is in.
+  const [showSwings, setShowSwings] = useState(true)
+  const [swingBars, setSwingBars] = useState({ symbol: null, bars: [], error: false })
+  useEffect(() => {
+    if (!showSwings) return
+    let cancelled = false
+    setSwingBars({ symbol, bars: [], error: false })
+    const load = useServer && connected
+      ? socketService.fetchHistoricalData(symbol, '2y', '1d')
+      : fetchHistoricalPrices(symbol, '2y', '1d')
+    load.then(bars => { if (!cancelled) setSwingBars({ symbol, bars, error: bars.length === 0 }) })
+      .catch(() => { if (!cancelled) setSwingBars({ symbol, bars: [], error: true }) })
+    return () => { cancelled = true }
+  }, [symbol, useServer, connected, showSwings])
+  const swing = useMemo(() => {
+    if (!showSwings || swingBars.symbol !== symbol || swingBars.bars.length === 0) return null
+    const { done, live } = splitLiveBar(swingBars.bars)
+    const a = analyzeStructure(done)
+    return a && { ...a, text: describeStructure(a.state, live) }
+  }, [showSwings, swingBars, symbol])
   const [indicators, setIndicators] = useState({
     showEMA9: false,
     showEMA21: false,
@@ -570,6 +599,17 @@ function PriceChart({ symbol, trades, onClose, useServer = false, connected = fa
                 Fibonacci
               </label>
 
+              {/* Swing structure toggle */}
+              <label style={{
+                display: 'flex', alignItems: 'center', gap: '6px', padding: '4px 10px',
+                background: showSwings ? '#e0e7ff' : '#f0f0f0', borderRadius: '6px',
+                fontSize: '14px', color: '#666', cursor: 'pointer',
+                border: showSwings ? '1px solid #4f46e5' : '1px solid transparent'
+              }} title="HH/HL = higher high/low, LH/LL = lower high/low. A swing is labelled only after price has reversed 2 ATRs (about two average days' range) from it.">
+                <input type="checkbox" checked={showSwings} onChange={(e) => setShowSwings(e.target.checked)} />
+                Swings (top/bottom)
+              </label>
+
               {/* P&L overlays, on the right-hand axis */}
               {PNL_SERIES.map(p => (
                 <label key={p.key} style={{
@@ -669,6 +709,29 @@ function PriceChart({ symbol, trades, onClose, useServer = false, connected = fa
                 RSI (14)
               </label>
             </div>
+            {showSwings && (() => {
+              const tone = SWING_TONE[swing?.text.tone] || SWING_TONE.trend
+              return (
+                <div style={{ fontSize: 13, lineHeight: 1.5, margin: '0 0 8px', padding: '8px 12px', borderRadius: 6,
+                              background: tone.bg, borderLeft: `4px solid ${tone.fg}`, color: '#333' }}>
+                  {swing ? (
+                    <>
+                      <strong style={{ color: tone.fg }}>{swing.text.title}.</strong> {swing.text.detail}
+                      {swing.state.phase === 'forming' && (
+                        <div style={{ fontSize: 11.5, color: '#666', marginTop: 2 }}>
+                          {swing.state.watching === 'bottom'
+                            ? 'Track record (75 stocks, 10 years): a higher low reached its confirming close before a new low 77% of the time, the same as chance (78%) for those distances.'
+                            : 'Track record (75 stocks, 10 years): a lower high reached its confirming close before a new high 68% of the time, worse than the 79% chance would give.'}
+                          {' '}Use it for the price levels, not as a forecast.
+                        </div>
+                      )}
+                    </>
+                  ) : swingBars.error ? 'Swings: price history could not be loaded.'
+                    : swingBars.symbol !== symbol || swingBars.bars.length === 0 ? 'Reading swings…'
+                    : 'Swings: not enough price history yet.'}
+                </div>
+              )
+            })()}
             {anyPnl && (
               <div style={{ fontSize: 12, color: pnlHist.error ? '#dc2626' : '#666', margin: '0 0 6px', lineHeight: 1.5 }}>
                 {pnlHist.loading ? `Loading P&L history… ${pnlHist.done || 0}/${pnlHist.total || 0} days`
@@ -976,6 +1039,38 @@ function PriceChart({ symbol, trades, onClose, useServer = false, connected = fa
                       />
                     )
                   })
+                })()}
+
+                {/* Swing labels, matched to the visible bars by day */}
+                {swing && (() => {
+                  const byDay = new Map(priceData.map(d => [etDay(d.timestamp), d]))
+                  return [
+                    ...swing.swings.map(w => {
+                      const bar = byDay.get(etDay(w.timestamp))
+                      if (!bar || !w.label) return null
+                      const color = w.label[0] === 'H' ? '#15803d' : '#b91c1c'
+                      return (
+                        <ReferenceDot key={`sw-${w.kind}-${w.timestamp}`} yAxisId="price" x={bar.timestamp} y={w.price}
+                          r={3} fill={color} stroke="white" ifOverflow="extendDomain"
+                          label={{ value: w.label, position: w.kind === 'high' ? 'top' : 'bottom', fill: color, fontSize: 11, fontWeight: 700 }} />
+                      )
+                    }),
+                    ...swing.events.map(e => {
+                      const bar = byDay.get(etDay(e.timestamp))
+                      if (!bar) return null
+                      const color = e.failed ? '#64748b' : SWING_TONE[e.side].fg
+                      return (
+                        <ReferenceLine key={`ev-${e.timestamp}`} yAxisId="price" x={bar.timestamp} strokeDasharray="2 4" stroke={color}
+                          label={{ value: `${e.side === 'bottom' ? 'Bottom' : 'Top'} confirmed${e.failed ? ' (failed)' : ''}`,
+                                   position: 'insideTopLeft', fontSize: 10, fill: color }} />
+                      )
+                    }),
+                    ...(swing.state.phase === 'forming' ? [['Confirms', swing.state.confirmPrice, '#15803d'], ['Cancels', swing.state.holdPrice, '#b91c1c']] : [])
+                      .map(([name, y, color]) => (
+                        <ReferenceLine key={name} yAxisId="price" y={y} stroke={color} strokeWidth={1.5} strokeDasharray="8 3" ifOverflow="extendDomain"
+                          label={{ value: `${name} ${y.toFixed(2)}`, position: 'insideLeft', fill: color, fontSize: 10, fontWeight: 700 }} />
+                      )),
+                  ]
                 })()}
               </ComposedChart>
             </ResponsiveContainer>

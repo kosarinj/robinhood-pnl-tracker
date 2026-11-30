@@ -1100,10 +1100,10 @@ io.on('connection', (socket) => {
       const historicalData = await priceService.fetchHistoricalPrices(symbol, range, interval)
       console.log(`✅ Sending ${historicalData.length} data points for ${symbol}`)
 
-      socket.emit('historical-data-result', { symbol, data: historicalData })
+      socket.emit('historical-data-result', { symbol, range, interval, data: historicalData })
     } catch (error) {
       console.error(`❌ Error fetching historical data for ${symbol}:`, error)
-      socket.emit('historical-data-error', { symbol, error: error.message })
+      socket.emit('historical-data-error', { symbol, range, interval, error: error.message })
     }
   })
 

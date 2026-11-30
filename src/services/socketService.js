@@ -438,9 +438,12 @@ class SocketService {
       console.log(`Requesting historical data from server for ${symbol}...`)
 
       let resolved = false
+      // Two ranges of one symbol can be in flight together, so the symbol alone
+      // does not say whose reply this is.
+      const isMine = (r) => r.symbol === symbol && (r.range ?? range) === range && (r.interval ?? interval) === interval
 
       const resultHandler = (response) => {
-        if (response.symbol === symbol && !resolved) {
+        if (isMine(response) && !resolved) {
           resolved = true
           console.log(`✅ Received ${response.data.length} data points from server for ${symbol}`)
           this.socket.off('historical-data-result', resultHandler)
@@ -451,7 +454,7 @@ class SocketService {
       }
 
       const errorHandler = (response) => {
-        if (response.symbol === symbol && !resolved) {
+        if (isMine(response) && !resolved) {
           resolved = true
           console.error(`❌ Error from server for ${symbol}:`, response.error)
           this.socket.off('historical-data-result', resultHandler)
