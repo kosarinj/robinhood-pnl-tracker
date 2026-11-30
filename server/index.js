@@ -27,6 +27,8 @@ import { optionsRange } from './utils/optionsRange.js'
 import { indexQuote } from './utils/indexQuote.js'
 import { emptyLongPuts, bookLongPut } from './utils/longPuts.js'
 import { openBasis, quoteLeg, fillSigmas } from './utils/recovery.js'
+import { classify, weekLeft, weekGauge, hedgePlan, MODES } from './utils/playbook.js'
+import { analyzeStructure, pendingTurn, splitLiveBar } from '../src/utils/swingStructure.js'
 import { parseNasdaqChain, weeklyExpiries, sessionsUntil, buildCallSpreads, pickSpreads, listedWidths, fadeStats, callExposure } from './utils/callSpreads.js'
 import { parseWebullOrders } from './services/webullParser.js'
 import { parseSchwabTransactions } from './services/schwabParser.js'
@@ -6253,6 +6255,104 @@ app.get('/api/options-range', requireAuth, async (req, res) => {
     res.json({ success: true, symbol, spot: hit.book.spot, asOf: hit.book.asOf, session: currentUsSession(), levels, expiries: optionsRange(hit.book, levels) })
   } catch (e) {
     res.json({ success: false, error: e.message === 'no chain returned' ? 'none listed' : 'unavailable right now' })
+  }
+})
+
+// ─── Playbook ────────────────────────────────────────────────────────────────
+// Each stock held: its mode, the week's likely range, and a hedge that can be
+// traded. Display only; nothing here places or records anything.
+const gaugeTable = JSON.parse(fs.readFileSync(new URL('./utils/gaugeStats.json', import.meta.url), 'utf8'))
+const playbookBars = new Map()
+async function playbookHistory(ticker) {
+  const hit = playbookBars.get(ticker)
+  if (hit && Date.now() - hit.at < 10 * 60000) return hit.bars
+  const bars = (await priceService.fetchHistoricalPrices(ticker, '2y', '1d')).filter(b => b.high > 0 && b.low > 0 && b.close > 0)
+  if (!bars.length) throw new Error('no price history')
+  playbookBars.set(ticker, { at: Date.now(), bars })
+  return bars
+}
+app.get('/api/playbook', requireAuth, async (req, res) => {
+  try {
+    const userId = req.user.userId
+    const broker = req.query.broker && req.query.broker !== 'all' ? req.query.broker : null
+    const clock = etClock()
+    const stock = databaseService.getStockPositionsWithCost(userId, null, broker)
+    const held = Object.keys(stock).filter(t => stock[t]?.position > 0 && /^[A-Z.]{1,6}$/.test(t))
+    const open = new Map()
+    for (const p of databaseService.getOpenOptionPositions(userId, broker)) {
+      const o = parseOptionDescription(p.symbol || '')
+      if (!o) continue
+      const expiry = `${o.year}-${o.month}-${o.day}`
+      for (const [side, n] of [['long', p.net_long], ['short', p.net_short]]) {
+        if (n > 0) open.set(o.ticker, [...(open.get(o.ticker) || []), { expiry, strike: Number(o.strike), type: o.type, side, n }])
+      }
+    }
+    let earnings = {}
+    try { const w = await earningsCalendarWindow(14); if (!w.failed) earnings = w.map } catch { /* left off */ }
+    const prices = await priceService.fetchDailyChange(held)
+    const iso = (d) => new Date(Date.now() + d * 86400000).toISOString().slice(0, 10)
+    const rows = [], failed = []
+    const queue = [...held]
+    const worker = async () => {
+      while (queue.length) {
+        const ticker = queue.shift()
+        try {
+          const all = await playbookHistory(ticker)
+          const { done } = splitLiveBar(all)
+          const spot = prices[ticker]?.current || all[all.length - 1].close
+          const prevClose = prices[ticker]?.prevClose || done[done.length - 1].close
+          // After the close today's bar is complete, so the jump that matters is
+          // from today's close to the extended-hours price.
+          const lastDone = done[done.length - 1].close
+          const at = (bars, s) => { const a = analyzeStructure(bars); return classify({ a, turn: a && pendingTurn(bars, a.swings), bars, spot: s }) }
+          const c = at(done, spot)
+          if (!c) throw new Error('not enough swings yet')
+          const before = at(done.slice(0, -1), done[done.length - 2].close)
+          let book = null, planError = null
+          try {
+            try { book = await fetchOptionBook(ticker, clock.date, iso(14)) }
+            catch { await new Promise(r => setTimeout(r, 1500)); book = await fetchOptionBook(ticker, clock.date, iso(14)) }
+          } catch { planError = 'No weekly option quotes.' }
+          const expiries = book ? [...new Set([...book.book.keys()].map(k => k.split('|')[0]))] : []
+          // With no weeklies listed the gauge still runs to the calendar's Friday.
+          const friday = (() => { const d = new Date(`${clock.date}T12:00:00Z`); const add = (5 - d.getUTCDay() + 7) % 7; return [0, 7].map(x => new Date(d.getTime() + (add + x) * 86400000).toISOString().slice(0, 10)) })()
+          const week = weekLeft(clock.date, clock.mins, expiries.length ? expiries : friday)
+          const gauge = week && weekGauge({ table: gaugeTable.table, spot, prevClose: lastDone, atr: c.atr, sessions: week.sessions })
+          const e = earnings[ticker]
+          const inWeek = e && week && e.date >= clock.date && e.date <= week.expiry && !(e.date === clock.date && clock.mins >= 16 * 60 && !/after/i.test(e.time || ''))
+          let plan = null
+          if (book && week && gauge) {
+            // Strikes are chosen around the price the quotes were taken at. Moved
+            // overnight, the quotes are stale and a strike picked off the new
+            // price would be shown at a cost nobody can get.
+            const optSpot = book.spot || spot
+            const shift = optSpot - spot
+            const g = { high: gauge.high.map(v => v + shift), low: gauge.low.map(v => v + shift), close: gauge.close.map(v => v + shift) }
+            const strikes = [...new Set([...book.book.keys()].filter(k => k.startsWith(`${week.expiry}|`)).map(k => Number(k.split('|')[1])))].sort((x, y) => x - y)
+            plan = { expiry: week.expiry, ...hedgePlan({ ...c, spot: optSpot, range: g, strikes, quote: (k, r) => book.book.get(`${week.expiry}|${k}|${r}`) || null }) }
+          }
+          const shares = stock[ticker].position
+          const next = c.mode === 'breakout' ? `Failure is a close back under $${c.level.toFixed(2)}.`
+            : c.mode === 'higherLow' ? `Next: a close above $${c.confirm.toFixed(2)}. Off if it trades under $${c.hold.toFixed(2)}.`
+            : c.mode === 'topping' && c.confirm != null ? `Next: a close under $${c.confirm.toFixed(2)}. Off above $${c.hold.toFixed(2)}.`
+            : [c.turn != null && (spot < c.turn) === (c.turn > c.extreme) ? `${c.turn > c.extreme ? 'Bounce starts above' : 'Pullback starts under'} about $${c.turn.toFixed(2)}.` : '',
+               c.breakAbove != null ? `Breakout above $${c.breakAbove.toFixed(2)}.` : '', c.breakBelow != null ? `Breakdown under $${c.breakBelow.toFixed(2)}.` : ''].filter(Boolean).join(' ')
+          rows.push({
+            ticker, shares, lots: Math.floor(shares / 100), spot, change: spot - prevClose, mode: c.mode, why: c.why, next, was: before?.mode || null,
+            stretched: c.stretched, earnings: inWeek ? e.date : null, gauge, week, plan, planError, optSpot: book?.spot || spot,
+            have: week ? (open.get(ticker) || []).filter(l => l.expiry === week.expiry).sort((x, y) => x.strike - y.strike).map(l => `${l.side} ${l.n}× ${l.strike} ${l.type}`) : [],
+          })
+        } catch (err) {
+          failed.push({ ticker, error: err.message })
+        }
+      }
+    }
+    await Promise.all([worker(), worker(), worker(), worker()])
+    // Changes first, then by how much the mode asks for, then by size.
+    rows.sort((x, y) => ((y.was && y.was !== y.mode) - (x.was && x.was !== x.mode)) || MODES[x.mode].rank - MODES[y.mode].rank || y.shares * y.spot - x.shares * x.spot)
+    res.json({ success: true, session: currentUsSession(), stocks: gaugeTable.stocks, rows, failed })
+  } catch (e) {
+    res.status(500).json({ success: false, error: e.message })
   }
 })
 
