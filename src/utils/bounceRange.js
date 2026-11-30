@@ -87,19 +87,21 @@ export function buildHistory(series) {
       const chance = trendlessRetest(bars, i, HORIZONS, st.low, rnd)
       for (const k of HORIZONS) {
         if (i + k >= bars.length) continue
-        let peak = st.close, newLow = false, regained = false, worst = st.low
+        let peak = st.close, newLow = false, regained = false, worst = st.low, roseSame = false
         for (let j = i + 1; j <= i + k; j++) {
           // A bar that breaks the low doesn't get credit for its high.
           if (bars[j].low < st.low) newLow = true
           worst = Math.min(worst, bars[j].low)
           if (!newLow) peak = Math.max(peak, bars[j].high)
           if (bars[j].high >= st.high) regained = true
+          // The mirror image of the lower low: as far up as the low is down.
+          if (bars[j].high > st.close * st.close / st.low) roseSame = true
         }
         const c = ((cells[key] ??= {})[k] ??= { rows: [], names: new Set() })
         c.names.add(name)
         // Progress over the part still to go. A row holds cases that start at
         // different points, so a fixed price level would be easier for some.
-        c.rows.push({ r: (peak - st.close) / (st.high - st.close), newLow, chance: chance[HORIZONS.indexOf(k)], deep: 1 - worst / st.low, regained, up: bars[i + k].close > st.close })
+        c.rows.push({ r: (peak - st.close) / (st.high - st.close), newLow, roseSame, both: newLow && roseSame, chance: chance[HORIZONS.indexOf(k)], deep: 1 - worst / st.low, regained, up: bars[i + k].close > st.close })
       }
     }
   }
@@ -111,6 +113,7 @@ export function buildHistory(series) {
       const pct = (f) => Math.round(100 * rows.filter(f).length / n)
       const r = rows.map(x => x.r).sort((a, b) => a - b)
       out[key][k] = { n, names: names.size, prog: Array.from({ length: 101 }, (_, q) => Math.round(quantile(r, q / 100) * 1000) / 1000),
+        roseSame: pct(x => x.roseSame), both: pct(x => x.both),
         newLow: pct(x => x.newLow), newLowChance: Math.round(100 * rows.reduce((a, x) => a + x.chance, 0) / n),
         // Of the cases that made one: how far under the old low it went (quartiles).
         deep: n && rows.some(x => x.newLow) ? ((d) => [0.25, 0.5, 0.75].map(q => Math.round(quantile(d, q) * 1000) / 1000))(
@@ -134,6 +137,7 @@ export function bounceOutlook(bars, history) {
   return {
     ...st, near, far,
     cases: cell?.[HORIZONS[0]]?.n ?? 0,
+    mirror: st.close * st.close / st.low,
     // Where the lower lows went, as prices: [deepest quarter, typical, shallowest quarter].
     lows: [near, far].map(c => (c?.deep ? c.deep.map(d => st.low * (1 - d)).reverse() : null)),
     range: near ? [25, 50, 75].map(q => from(near.prog[q])) : null,

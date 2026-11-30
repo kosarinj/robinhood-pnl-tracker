@@ -25,8 +25,7 @@ export default function BounceBox({ symbol, bars, breakAbove = null }) {
     if (breakAbove > o.low) out.push({ key: 'brk', price: breakAbove, label: 'Breakout line', reached: o.close >= breakAbove, near: null, far: null, noHistory: true })
     return out.sort((a, b) => b.price - a.price)
   }, [o, isDrop, breakAbove])
-  // The drop's low last, so its chance below can be read off the same request.
-  const levels = useMemo(() => (o ? [...rows.map(r => r.price), o.low] : [last]).map(v => v.toFixed(2)).join(','), [rows, o, last])
+  const levels = useMemo(() => (rows.length ? rows.map(r => r.price) : [last]).map(v => v.toFixed(2)).join(','), [rows, last])
 
   useEffect(() => {
     if (!open || !levels) return
@@ -66,11 +65,14 @@ export default function BounceBox({ symbol, bars, breakAbove = null }) {
                 {o.near && <> What {o.near.n} past cases like this did:
                   <div><b>Where it ended up:</b> {o.near.up}% were higher 3 months later (any stock, any day: {history.anyDayUp[63]}%){o.far ? `; ${o.far.up}% were higher a year later (any day: ${history.anyDayUp[252]}%), and ${o.far.regained}% had been back at the old high by then` : ''}.</div>
                   <div><b>Bounce high within 3 months</b> (before any lower low): usually {usd(o.range[0])} to {usd(o.range[2])}, typically {usd(o.range[1])}.</div>
-                  <div style={{ color: '#b91c1c' }}><b>Lower low, under {usd(o.low)}:</b> {o.near.newLow}% within 3 months{o.far ? `, ${o.far.newLow}% within a year` : ''}.
-                    {o.lows[0] && <> When it happened, the lowest point within 3 months was typically {usd(o.lows[0][1])} (usually {usd(o.lows[0][0])} to {usd(o.lows[0][2])})
-                    {o.lows[1] && <>; within a year, {usd(o.lows[1][1])} ({usd(o.lows[1][0])} to {usd(o.lows[1][2])})</>}.</>}
-                    {' '}<span style={{ color: '#475569' }}>This is mostly distance, not direction: {symbol} is {((o.close / o.low - 1) * 100).toFixed(0)}% above its low, and a price with no trend
-                    at all would have gone below the low {o.near.newLowChance}% of the time in 3 months{o.far ? ` and ${o.far.newLowChance}% in a year` : ''}.</span></div>
+                  <div><b>Touched at some point (it can do both):</b>{' '}
+                    {[['3 months', o.near], ['a year', o.far]].filter(([, c]) => c).map(([name, c], i) => (
+                      <span key={name}>{i ? '; ' : ''}within {name}, <b>{c.newLow}%</b> dipped under {usd(o.low)}, <b>{c.roseSame}%</b> rose the same distance
+                      to {usd(o.mirror)}, and {c.both}% did both</span>
+                    ))}.
+                    <div style={{ fontSize: 11.5, color: '#475569' }}>These show how much it swings, not which way it's headed: {symbol} is {((o.close / o.low - 1) * 100).toFixed(0)}% above
+                    its low, and a price with no trend at all would dip under it {o.near.newLowChance}% of the time in 3 months{o.far ? ` and ${o.far.newLowChance}% in a year` : ''}.
+                    {o.lows[0] && <> When these cases dipped under, the lowest point within 3 months was typically {usd(o.lows[0][1])} (usually {usd(o.lows[0][0])} to {usd(o.lows[0][2])}).</>}</div></div>
                 </>}
                 {!o.near && o.back < 0.75 && <> Only {o.cases} past cases look like this, too few to quote.</>}
               </div>
@@ -80,8 +82,8 @@ export default function BounceBox({ symbol, bars, breakAbove = null }) {
                     <tr>
                       <th style={{ ...th, textAlign: 'left' }} />
                       <th style={th}>Price</th><th style={th}>From here</th>
-                      <th style={th} title="Share of similar past cases that touched this price before making a new low, within 3 months">Reached, 3 mo</th>
-                      <th style={th} title="Same, within a year">Reached, 1 yr</th>
+                      <th style={th} title="Share of similar past cases that touched this price before making a new low, within 3 months">Reached before a lower low: 3 mo</th>
+                      <th style={th} title="Same, within a year">1 yr</th>
                       {exps.map(e => <th key={e.expiry} style={th} title="The options market's chance of FINISHING above this price on that date. Touching it along the way is roughly twice as likely.">Options: above by {day(`${e.expiry}T17:00:00Z`)}</th>)}
                     </tr>
                   </thead>
@@ -96,14 +98,6 @@ export default function BounceBox({ symbol, bars, breakAbove = null }) {
                         {exps.map(e => <td key={e.expiry} style={td}>{pct(e.above[i])}</td>)}
                       </tr>
                     ))}
-                    <tr style={{ borderTop: '1px solid #c7d2fe', color: '#b91c1c' }}>
-                      <td style={{ ...td, textAlign: 'left' }}>Lower low (options: finish below)</td>
-                      <td style={{ ...td, fontWeight: 600 }}>{usd(o.low)}</td>
-                      <td style={td}>{((o.low / o.close - 1) * 100).toFixed(0)}%</td>
-                      <td style={td}>{pct(o.near?.newLow)}</td>
-                      <td style={td}>{pct(o.far?.newLow)}</td>
-                      {exps.map(e => { const a = e.above[rows.length]; return <td key={e.expiry} style={td}>{a == null ? '—' : pct(100 - a)}</td> })}
-                    </tr>
                   </tbody>
                 </table>
               </div>

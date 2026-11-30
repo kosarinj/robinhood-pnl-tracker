@@ -14,4 +14,4 @@ fs.writeFileSync(new URL('../src/utils/bounceHistory.json', import.meta.url),
   JSON.stringify({ stocks: series.length, anyDayUp: anyDayUp(series), cells }) + '\n')
 console.log(series.length, 'stocks')
 for (const k of Object.keys(cells).sort()) console.log(k.padEnd(18), Object.entries(cells[k]).map(([h, c]) =>
-  `${h}d n${c.n}${c.n < MIN_CASES ? '!' : ''} progress ${[25, 50, 75].map(q => c.prog[q]).join('/')} newLow ${c.newLow} (trendless ${c.newLowChance}) deep ${c.deep} regained ${c.regained} up ${c.up}`).join(' | '))
+  `${h}d n${c.n}${c.n < MIN_CASES ? '!' : ''} progress ${[25, 50, 75].map(q => c.prog[q]).join('/')} newLow ${c.newLow} (trendless ${c.newLowChance}) roseSame ${c.roseSame} both ${c.both} deep ${c.deep} regained ${c.regained} up ${c.up}`).join(' | '))
