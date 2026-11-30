@@ -26,6 +26,7 @@ import { captureDue, etClock, bookIsCurrent, parseNasdaqBook, quotesForLegs } fr
 import { optionsRange } from './utils/optionsRange.js'
 import { indexQuote } from './utils/indexQuote.js'
 import { emptyLongPuts, bookLongPut } from './utils/longPuts.js'
+import { openBasis, quoteLeg, fillSigmas } from './utils/recovery.js'
 import { parseNasdaqChain, weeklyExpiries, sessionsUntil, buildCallSpreads, pickSpreads, listedWidths, fadeStats, callExposure } from './utils/callSpreads.js'
 import { parseWebullOrders } from './services/webullParser.js'
 import { parseSchwabTransactions } from './services/schwabParser.js'
@@ -6252,6 +6253,92 @@ app.get('/api/options-range', requireAuth, async (req, res) => {
     res.json({ success: true, symbol, spot: hit.book.spot, asOf: hit.book.asOf, session: currentUsSession(), levels, expiries: optionsRange(hit.book, levels) })
   } catch (e) {
     res.json({ success: false, error: e.message === 'no chain returned' ? 'none listed' : 'unavailable right now' })
+  }
+})
+
+// ─── Recovery view ───────────────────────────────────────────────────────────
+// Every name held, with its open legs quoted, for the panel to reprice. Nothing
+// is stored and no P&L figure reads it.
+const recoveryBookCache = new Map()
+app.get('/api/recovery', requireAuth, async (req, res) => {
+  try {
+    const userId = req.user.userId
+    const broker = req.query.broker && req.query.broker !== 'all' ? req.query.broker : null
+    const today = etClock().date
+    const keyOf = (o) => optionKey(o.ticker, `${o.year}-${o.month}-${o.day}`, o.strike, o.type === 'put' ? 'P' : 'C')
+    const tradesByKey = new Map()
+    for (const t of databaseService.getRawOptionTrades(userId, broker)) {
+      const o = parseOptionDescription(t.symbol || '')
+      if (!o) continue
+      const k = keyOf(o)
+      if (!tradesByKey.has(k)) tradesByKey.set(k, [])
+      tradesByKey.get(k).push(t)
+    }
+    // Keyed on the contract: two spellings of one contract are one position.
+    const legs = new Map()
+    for (const p of databaseService.getOpenOptionPositions(userId, broker)) {
+      const o = parseOptionDescription(p.symbol || '')
+      if (!o) continue
+      const expiry = `${o.year}-${o.month}-${o.day}`
+      if (expiry < today) continue
+      for (const [isLong, n] of [[true, p.net_long], [false, p.net_short]]) {
+        if (!(n > 0)) continue
+        const key = `${keyOf(o)}|${isLong ? 'L' : 'S'}`
+        const l = legs.get(key)
+        if (l) l.contracts += n
+        else legs.set(key, { key, ticker: o.ticker, type: o.type === 'put' ? 'put' : 'call', expiry, strike: Number(o.strike), isLong, contracts: n, quoteKey: `${expiry}|${Number(o.strike)}|${o.type === 'put' ? 'P' : 'C'}`, contract: keyOf(o) })
+      }
+    }
+    const stock = databaseService.getStockPositionsWithCost(userId, null, broker)
+    const byTicker = new Map()
+    for (const l of legs.values()) byTicker.set(l.ticker, [...(byTicker.get(l.ticker) || []), l])
+    for (const [t, s] of Object.entries(stock)) if (s?.position > 0 && !byTicker.has(t)) byTicker.set(t, [])
+
+    let earnings = new Map()
+    try { const w = await earningsCalendarWindow(14); if (!w.failed) earnings = w.map } catch { /* left off */ }
+    const prices = await priceService.fetchDailyChange([...byTicker.keys()].filter(t => /^[A-Z.]{1,6}$/.test(t)))
+    const rows = [], failed = []
+    const queue = [...byTicker]
+    const now = Date.now()
+    const worker = async () => {
+      while (queue.length) {
+        const [ticker, list] = queue.shift()
+        const shares = stock[ticker]?.position > 0 ? stock[ticker].position : 0
+        try {
+          let book = null
+          if (list.length) {
+            const days = list.map(l => l.expiry).sort()
+            const ck = `${ticker}|${days[0]}|${days[days.length - 1]}`
+            const hit = recoveryBookCache.get(ck)
+            if (hit && now - hit.at < 60000) book = hit.book
+            else {
+              try { book = await fetchOptionBook(ticker, days[0], days[days.length - 1]) }
+              catch { await new Promise(r => setTimeout(r, 1500)); book = await fetchOptionBook(ticker, days[0], days[days.length - 1]) }
+              recoveryBookCache.set(ck, { at: Date.now(), book })
+            }
+          }
+          // The chain's own last trade where there is one: option quotes and the
+          // price they are measured from must share a moment.
+          const spot = book?.spot || prices[ticker]?.current
+          if (!(spot > 0)) throw new Error('no price')
+          const e = earnings.get ? earnings.get(ticker) : earnings[ticker]
+          rows.push({
+            ticker, shares, spot, earnings: e?.date || null,
+            legs: fillSigmas(list.map(l => {
+              const { quoteKey, contract, ticker: _t, ...leg } = l
+              return quoteLeg({ ...leg, basis: openBasis(tradesByKey.get(contract) || [], l.isLong, l.contracts) }, book?.book.get(quoteKey), spot, now)
+            })),
+          })
+        } catch (err) {
+          failed.push({ ticker, error: err.message })
+        }
+      }
+    }
+    await Promise.all([worker(), worker(), worker()])
+    for (const [k, v] of recoveryBookCache) if (now - v.at > 300000) recoveryBookCache.delete(k)
+    res.json({ success: true, now, taxYear: Number(today.slice(0, 4)), session: currentUsSession(), rows, failed })
+  } catch (e) {
+    res.status(500).json({ success: false, error: e.message })
   }
 })
 
