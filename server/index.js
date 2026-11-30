@@ -22,6 +22,7 @@ import axios from 'axios'
 import { parseOptionDescription, toPolygonTicker, calcPremiumLeft, toYahooOptionTicker } from './utils/optionUtils.js'
 import { calculateRSI, calculateEMA, calculateStochastic } from './services/technicalAnalysis.js'
 import { RISK_FREE_RATE, bsCall, impliedVol, impliedVolCall, repriceFromClose } from './utils/blackScholes.js'
+import { parseNasdaqChain, weeklyExpiries, sessionsUntil, buildCallSpreads, pickSpreads, listedWidths, fadeStats, callExposure } from './utils/callSpreads.js'
 import { parseWebullOrders } from './services/webullParser.js'
 import { parseSchwabTransactions } from './services/schwabParser.js'
 
@@ -6104,6 +6105,138 @@ async function nasdaqGet(path) {
   const r = await axios.get(`https://api.nasdaq.com/api/${path}`, { timeout: 10000, headers: NASDAQ_HEADERS })
   return r.data?.data || null
 }
+
+// ─── Weekly call spread candidates ───────────────────────────────────────────
+// Names in the book that are up a few dollars today, with the weekly call
+// credit spreads they would support. Own names only: this account never sells a
+// spread with nothing behind it. Quotes are Nasdaq's public chain, because the
+// Polygon plan serves no option quotes and a modelled credit is not a fill.
+const chainCache = new Map()
+async function fetchCallChain(ticker, from, to) {
+  const key = `${ticker}|${from}|${to}`
+  const hit = chainCache.get(key)
+  if (hit && Date.now() - hit.at < 60000) return hit.chain
+  for (const [k, v] of chainCache) if (Date.now() - v.at > 600000) chainCache.delete(k)
+  let chain = null
+  // The same endpoint needs to be told whether the name is a stock or an ETF.
+  for (const assetclass of ['stocks', 'etf']) {
+    const r = await axios.get(`https://api.nasdaq.com/api/quote/${encodeURIComponent(ticker)}/option-chain`, {
+      params: { assetclass, limit: 2000, fromdate: from, todate: to, money: 'all', callput: 'call' },
+      timeout: 12000, headers: NASDAQ_HEADERS,
+    })
+    chain = parseNasdaqChain(r.data?.data)
+    if (Object.keys(chain.calls).length) break
+  }
+  if (!chain || !Object.keys(chain.calls).length) throw new Error('no weekly options listed')
+  chainCache.set(key, { at: Date.now(), chain })
+  return chain
+}
+
+const fadeCloseCache = new Map()
+async function fadeCloses(ticker) {
+  const hit = fadeCloseCache.get(ticker)
+  if (hit && Date.now() - hit.at < 6 * 3600000) return hit.closes
+  const today = new Date().toLocaleDateString('en-CA', { timeZone: 'America/New_York' })
+  const closes = (await priceService.fetchHistoricalPrices(ticker, '1y', '1d'))
+    .filter(b => String(b.date).slice(0, 10) < today).map(b => b.close)
+  fadeCloseCache.set(ticker, { at: Date.now(), closes })
+  return closes
+}
+
+const spreadMoveCache = new Map()
+app.get('/api/call-spread-candidates', requireAuth, async (req, res) => {
+  try {
+    const userId = req.user.userId
+    const broker = req.query.broker && req.query.broker !== 'all' ? req.query.broker : null
+    const min = Math.max(1, Number(req.query.min) || 3)
+    const today = new Date().toLocaleDateString('en-CA', { timeZone: 'America/New_York' })
+
+    const stock = databaseService.getStockPositionsWithCost(userId, null, broker)
+    const callLegs = {}
+    const names = new Set(Object.keys(stock).filter(t => stock[t]?.position > 0))
+    for (const p of databaseService.getOpenOptionPositions(userId, broker)) {
+      const o = parseOptionDescription(p.symbol)
+      if (!o) continue
+      const expiry = `${o.year}-${o.month}-${o.day}`
+      if (expiry < today) continue
+      names.add(o.ticker)
+      if (o.type !== 'call') continue
+      const isLong = p.net_long > 0
+      ;(callLegs[o.ticker] ||= []).push({ expiry, strike: o.strike, isLong, contracts: isLong ? p.net_long : p.net_short })
+    }
+    const tickers = [...names].filter(t => /^[A-Z.]{1,6}$/.test(t)).sort()
+
+    const moveKey = tickers.join(',')
+    let moves = spreadMoveCache.get(moveKey)
+    if (!moves || Date.now() - moves.at > 45000) {
+      moves = { at: Date.now(), daily: await priceService.fetchDailyChange(tickers) }
+      spreadMoveCache.clear()
+      spreadMoveCache.set(moveKey, moves)
+    }
+    const movers = tickers.filter(t => moves.daily[t]?.change > 0)
+      .map(t => ({ ticker: t, price: moves.daily[t].current, change: moves.daily[t].change, pct: moves.daily[t].pct }))
+      .sort((a, b) => b.change - a.change)
+    const base = {
+      success: true, today, session: currentUsSession(), checked: tickers.length,
+      // Said out loud: a name with no price is not a name that didn't move.
+      unpriced: tickers.filter(t => !moves.daily[t]),
+      movers,
+    }
+    // The pill's count needs only the moves; chains load when it is opened.
+    if (req.query.chains !== '1') return res.json(base)
+
+    const to = new Date(Date.now() + 14 * 86400000).toISOString().slice(0, 10)
+    let earnings = null
+    try {
+      const w = await earningsCalendarWindow(14)
+      if (!w.failed) earnings = w.map
+    } catch { /* reported as unknown below */ }
+    const qualified = movers.filter(m => m.change >= min - 0.005)
+    const rows = []
+    for (let i = 0; i < qualified.length; i += 4) {
+      rows.push(...await Promise.all(qualified.slice(i, i + 4).map(async m => {
+        const legs = callLegs[m.ticker] || []
+        const shares = stock[m.ticker]?.position > 0 ? stock[m.ticker].position : 0
+        const row = { ...m, shares, ...callExposure(legs, shares), weeks: {}, error: null }
+        try {
+          const chain = await fetchCallChain(m.ticker, today, to)
+          // The chain's own last trade, so the odds and the quotes share a
+          // moment. Pre-market the live price has moved and the quotes have not.
+          const spot = chain.spot || m.price
+          row.quoteSpot = spot
+          row.quoteAsOf = chain.asOf
+          const wk = weeklyExpiries(Object.keys(chain.calls), today)
+          let closes = null
+          try { closes = await fadeCloses(m.ticker) } catch { /* shown as unavailable */ }
+          for (const [k, expiry] of Object.entries(wk)) {
+            if (!expiry) continue
+            const T = (Date.parse(`${expiry}T21:00:00Z`) - Date.now()) / (365 * 86400000)
+            const sessions = sessionsUntil(today, expiry)
+            const e = earnings?.[m.ticker]
+            const widths = listedWidths(chain.calls[expiry], spot)
+            row.weeks[k] = {
+              expiry, sessions,
+              spreads: pickSpreads(buildCallSpreads({ calls: chain.calls[expiry], spot, T, widths })),
+              // No such strikes listed is a different answer from no credit.
+              hasWidths: widths,
+              earnings: e && e.date <= expiry ? { date: e.date, time: e.time } : null,
+              earningsUnknown: !earnings,
+              existing: legs.filter(l => l.expiry === expiry),
+              fade: closes?.length > 60 ? fadeStats(closes, m.pct, sessions) : null,
+            }
+          }
+        } catch (err) {
+          row.error = err.message
+        }
+        return row
+      })))
+    }
+    res.json({ ...base, min, rows })
+  } catch (e) {
+    console.error('call-spread-candidates error:', e.message)
+    res.status(500).json({ success: false, error: e.message })
+  }
+})
 
 app.get('/api/earnings-history', requireAuth, async (req, res) => {
   try {

@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback, useRef } from 'react'
 import { createPortal } from 'react-dom'
 import { useTheme } from '../contexts/ThemeContext'
 import EarningsHistory from './EarningsHistory'
+import CallSpreadPill from './CallSpreadPill'
 import { getPref, setPref, subscribePrefs } from '../services/prefs'
 import OptionPayoffChart from './OptionPayoffChart'
 import { pairSpreads } from '../utils/pairSpreads'
@@ -2325,6 +2326,8 @@ Inputs: Net + Open ${fmt(c.netPlusOpen)} at $${spot.toFixed(2)} · ${(c.pos || 0
           only misbehaved sometimes: it depended on where the cursor was. */}
       <div style={{ display: 'flex', alignItems: 'center', gap: '16px', marginBottom: '16px', flexWrap: 'wrap', position: 'relative', zIndex: 30 }}>
         <h2 style={{ margin: 0, fontSize: '18px', fontWeight: '700', color: text }}>Options YTD by Underlying</h2>
+        {/* Live prices only, so it has no place in a point-in-time view. */}
+        {!asOfDate && <CallSpreadPill broker={broker} onPickTicker={onPickTicker} />}
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
           <label style={{ fontSize: '13px', color: textMid, fontWeight: '500' }}>Default Start:</label>
           <input
