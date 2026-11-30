@@ -1072,6 +1072,24 @@ try {
   console.error('Migration error (legacy single-user UNIQUE):', error)
 }
 
+// Daily bid/ask for every held option, from Nasdaq's public chain, captured on
+// the server so it depends on neither the home recorder nor an open browser.
+// Market data, so it is not per user. Saved only; no P&L figure reads it yet.
+try {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS option_quote_closes (
+      contract_key TEXT NOT NULL,
+      mark_date TEXT NOT NULL,
+      bid REAL, ask REAL, mid REAL,
+      underlying REAL, as_of TEXT,
+      captured_at INTEGER NOT NULL,
+      PRIMARY KEY (contract_key, mark_date)
+    )
+  `)
+} catch (error) {
+  console.error('Migration error (option_quote_closes):', error)
+}
+
 // Daily IBKR option closes — the matched baseline for Day P&L. Without one,
 // today's live mark is differenced against yesterday's Polygon close and the
 // gap between the two sources reads as movement.
@@ -3693,6 +3711,24 @@ export class DatabaseService {
       console.error('Error reading IBKR option closes:', e)
       return { date: null, marks: {} }
     }
+  }
+
+  /** Last write of the day wins; the caller only writes current in-session books. */
+  saveOptionQuoteCloses(markDate, capturedAt, rows) {
+    const stmt = db.prepare(`
+      INSERT INTO option_quote_closes (contract_key, mark_date, bid, ask, mid, underlying, as_of, captured_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(contract_key, mark_date) DO UPDATE SET
+        bid = excluded.bid, ask = excluded.ask, mid = excluded.mid,
+        underlying = excluded.underlying, as_of = excluded.as_of, captured_at = excluded.captured_at
+    `)
+    db.transaction(() => {
+      for (const r of rows) stmt.run(r.key, markDate, r.bid, r.ask, r.mid, r.underlying, r.asOf, capturedAt)
+    })()
+  }
+
+  getOptionQuoteCloses(markDate) {
+    return db.prepare('SELECT * FROM option_quote_closes WHERE mark_date = ?').all(markDate)
   }
 
   getRowCountsForUser(userId = 1) {

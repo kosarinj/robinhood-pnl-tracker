@@ -22,6 +22,7 @@ import axios from 'axios'
 import { parseOptionDescription, toPolygonTicker, calcPremiumLeft, toYahooOptionTicker } from './utils/optionUtils.js'
 import { calculateRSI, calculateEMA, calculateStochastic } from './services/technicalAnalysis.js'
 import { RISK_FREE_RATE, bsCall, impliedVol, impliedVolCall, repriceFromClose } from './utils/blackScholes.js'
+import { captureDue, etClock, bookIsCurrent, parseNasdaqBook, quotesForLegs } from './utils/optionCloses.js'
 import { parseNasdaqChain, weeklyExpiries, sessionsUntil, buildCallSpreads, pickSpreads, listedWidths, fadeStats, callExposure } from './utils/callSpreads.js'
 import { parseWebullOrders } from './services/webullParser.js'
 import { parseSchwabTransactions } from './services/schwabParser.js'
@@ -6106,6 +6107,110 @@ async function nasdaqGet(path) {
   return r.data?.data || null
 }
 
+// ─── Closing bid/ask for held options ────────────────────────────────────────
+// Saved so the day move can later be measured quote to quote. Nothing reads
+// these into a P&L figure yet.
+const quoteCloseStatus = { lastRunAt: null, running: false, wanted: 0, saved: 0, twoSided: 0, missing: 0, tickersFailed: 0, lastError: null }
+
+/** Open contracts by ticker, across the given users. */
+function heldOptionLegs(userIds, today) {
+  const byTicker = new Map()
+  const seen = new Set()
+  for (const id of userIds) {
+    for (const p of databaseService.getOpenOptionPositions(id)) {
+      const o = parseOptionDescription(p.symbol || '')
+      if (!o || !(Math.abs(p.net_long || 0) + Math.abs(p.net_short || 0) > 0)) continue
+      const expiry = `${o.year}-${o.month}-${o.day}`
+      if (expiry < today) continue
+      const right = o.type === 'put' ? 'P' : 'C'
+      const key = optionKey(o.ticker, expiry, o.strike, right)
+      if (seen.has(key)) continue
+      seen.add(key)
+      if (!byTicker.has(o.ticker)) byTicker.set(o.ticker, [])
+      byTicker.get(o.ticker).push({ key, expiry, strike: Number(o.strike), right })
+    }
+  }
+  return byTicker
+}
+
+async function fetchOptionBook(ticker, from, to) {
+  for (const assetclass of ['stocks', 'etf']) {
+    const r = await axios.get(`https://api.nasdaq.com/api/quote/${encodeURIComponent(ticker)}/option-chain`, {
+      params: { assetclass, limit: 20000, fromdate: from, todate: to, money: 'all', callput: 'callput' },
+      timeout: 20000, headers: NASDAQ_HEADERS,
+    })
+    const parsed = parseNasdaqBook(r.data?.data)
+    if (parsed.book.size) return parsed
+  }
+  throw new Error('no chain returned')
+}
+
+async function captureQuoteCloses() {
+  if (quoteCloseStatus.running) return
+  quoteCloseStatus.running = true
+  try {
+    const { date } = etClock()
+    const byTicker = heldOptionLegs(databaseService.getAllUsers().map(u => u.id), date)
+    const s = { wanted: 0, saved: 0, twoSided: 0, missing: 0, tickersFailed: 0, lastError: null }
+    const queue = [...byTicker]
+    const worker = async () => {
+      while (queue.length) {
+        const [ticker, legs] = queue.shift()
+        s.wanted += legs.length
+        try {
+          const days = legs.map(l => l.expiry).sort()
+          const book = await fetchOptionBook(ticker, days[0], days[days.length - 1])
+          const now = new Date()
+          // Checked per name at the moment of saving: a run that starts at 3:59
+          // must not finish by storing a 4:01 book.
+          if (etClock(now).mins >= 16 * 60 || !bookIsCurrent(book.asOf, now)) throw new Error(`stale book, as of ${book.asOf}`)
+          const { found, missing } = quotesForLegs(legs, book)
+          databaseService.saveOptionQuoteCloses(date, Math.floor(now.getTime() / 1000),
+            found.map(f => ({ ...f, underlying: book.spot, asOf: book.asOf })))
+          s.saved += found.length
+          s.twoSided += found.filter(f => f.mid != null).length
+          s.missing += missing.length
+        } catch (e) {
+          s.tickersFailed++
+          s.lastError = e.message
+          console.warn(`quote close ${ticker}:`, e.message)
+        }
+      }
+    }
+    await Promise.all([worker(), worker(), worker()])
+    Object.assign(quoteCloseStatus, s)
+    console.log(`Quote closes: ${s.saved}/${s.wanted} saved, ${s.tickersFailed} names failed`)
+  } catch (e) {
+    quoteCloseStatus.lastError = e.message
+    console.error('quote close capture failed:', e.message)
+  } finally {
+    quoteCloseStatus.lastRunAt = new Date().toISOString()
+    quoteCloseStatus.running = false
+  }
+}
+if (process.env.NODE_ENV !== 'test') {
+  setInterval(() => {
+    const last = quoteCloseStatus.lastRunAt ? Date.parse(quoteCloseStatus.lastRunAt) : 0
+    if (captureDue(new Date(), last)) captureQuoteCloses()
+  }, 30000)
+}
+
+/** GET /api/option-quote-closes?date= — what was saved for the user's own legs, and what wasn't. */
+app.get('/api/option-quote-closes', requireAuth, (req, res) => {
+  try {
+    const date = /^\d{4}-\d{2}-\d{2}$/.test(req.query.date || '') ? req.query.date : etClock().date
+    const saved = new Map(databaseService.getOptionQuoteCloses(date).map(r => [r.contract_key, r]))
+    const legs = [...heldOptionLegs([req.user.userId], date).values()].flat()
+    res.json({
+      success: true, date, held: legs.length, status: quoteCloseStatus,
+      rows: legs.filter(l => saved.has(l.key)).map(l => saved.get(l.key)),
+      missing: legs.filter(l => !saved.has(l.key)).map(l => l.key),
+    })
+  } catch (e) {
+    res.status(500).json({ success: false, error: e.message })
+  }
+})
+
 // ─── Weekly call spread candidates ───────────────────────────────────────────
 // Names in the book that are up a few dollars today, with the weekly call
 // credit spreads they would support. Own names only: this account never sells a
@@ -8524,6 +8629,7 @@ app.get('/api/health', (req, res) => {
       })
   } catch { /* ignore */ }
   res.json({ orderflow,
+    quoteCloses: quoteCloseStatus,
     optionQuotes: oq,
     ok: true,
     instanceId: INSTANCE_ID,
