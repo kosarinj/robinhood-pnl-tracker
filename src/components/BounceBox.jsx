@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { bounceOutlook } from '../utils/bounceRange'
+import { moveOutlook, MOVES } from '../utils/moveOdds'
+import moveData from '../utils/moveOdds.json'
 import history from '../utils/bounceHistory.json'
 
 const usd = (v) => `$${v.toFixed(2)}`
@@ -16,6 +18,7 @@ export default function BounceBox({ symbol, bars, breakAbove = null }) {
   const [open, setOpen] = useState(readOpen)
   const [opt, setOpt] = useState({ symbol: null, loading: false, error: null, data: null })
 
+  const mv = useMemo(() => moveOutlook(bars.filter(b => b.high > 0 && b.low > 0 && b.close > 0), moveData.cells), [bars])
   const o = useMemo(() => bounceOutlook(bars.filter(b => b.high > 0 && b.low > 0 && b.close > 0), history.cells), [bars])
   const last = bars.length ? bars[bars.length - 1].close : 0
   const isDrop = !!o && o.drop >= 0.2
@@ -46,7 +49,7 @@ export default function BounceBox({ symbol, bars, breakAbove = null }) {
   const headline = !o ? `${symbol} is at or just off its 3-month high, so there is no drop to bounce from.`
     : !isDrop
     ? `${symbol} is fell only ${(o.drop * 100).toFixed(0)}% from its 3-month high, too little for this history (it starts at 20%).`
-    : o.range ? `high of about ${usd(o.range[1])} (usually ${usd(o.range[0])} to ${usd(o.range[2])}); higher 3 months later ${o.near.up}% of the time (any stock, any day: ${history.anyDayUp[63]}%)`
+    : o.range ? `high of about ${usd(o.range[1])} (usually ${usd(o.range[0])} to ${usd(o.range[2])})`
     : o.back >= 0.75 ? 'most of the drop is already back' : 'too few past cases to say'
 
   return (
@@ -57,13 +60,57 @@ export default function BounceBox({ symbol, bars, breakAbove = null }) {
       </button>
       {open && (
         <>
+          {mv && (
+            <div style={{ margin: '4px 0 8px' }}>
+              <div><b>Up or down from today, {usd(mv.close)}</b>: how often {mv.cell[63].n} similar past cases touched each price at some point</div>
+              <div style={{ overflowX: 'auto' }}>
+                <table style={{ borderCollapse: 'collapse', marginTop: 2, fontSize: 12.5 }}>
+                  <thead>
+                    <tr>
+                      <th style={{ ...th, textAlign: 'left' }}>Move</th><th style={th}>Price</th>
+                      <th style={th}>Within 1 month</th><th style={th}>Within 3 months</th>
+                      <th style={th} title="Stocks that normally swing this much, whether or not they have just fallen">Same swing, any day (3 mo)</th>
+                      <th style={th}>Any stock, any day (3 mo)</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {mv.rows.map(r => {
+                      const up = r.m > 0
+                      return (
+                        <tr key={r.m} style={{ borderTop: MOVES[r.i - 1] > 0 && !up ? '2px solid #a5b4fc' : '1px solid #e0e7ff' }}>
+                          <td style={{ ...td, textAlign: 'left', color: up ? '#15803d' : '#b91c1c', fontWeight: 600 }}>{up ? 'Up' : 'Down'} {Math.abs(r.m * 100).toFixed(0)}%</td>
+                          <td style={{ ...td, fontWeight: 600 }}>{usd(r.price)}</td>
+                          <td style={td}>{mv.cell[21].hit[r.i]}%</td>
+                          <td style={{ ...td, fontWeight: 700 }}>{mv.cell[63].hit[r.i]}%</td>
+                          <td style={{ ...td, color: '#64748b' }}>{mv.sameSwing[63].hit[r.i]}%</td>
+                          <td style={{ ...td, color: '#64748b' }}>{mv.any[63].hit[r.i]}%</td>
+                        </tr>
+                      )
+                    })}
+                    <tr style={{ borderTop: '2px solid #a5b4fc' }}>
+                      <td style={{ ...td, textAlign: 'left' }} colSpan={2}>Higher at the end</td>
+                      <td style={td}>{mv.cell[21].up}%</td><td style={{ ...td, fontWeight: 700 }}>{mv.cell[63].up}%</td>
+                      <td style={{ ...td, color: '#64748b' }}>{mv.sameSwing[63].up}%</td><td style={{ ...td, color: '#64748b' }}>{mv.any[63].up}%</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+              <div style={{ fontSize: 11.5, color: '#475569' }}>
+                A stock can do both: {mv.cell[63].both}% touched up 20% and down 20% within 3 months.{' '}
+                {mv.matched === 'both'
+                  ? `Similar means about the same 60-session change (${symbol}: ${mv.change >= 0 ? '+' : ''}${(mv.change * 100).toFixed(0)}%) and daily swing (${(mv.vol * 100).toFixed(1)}%).`
+                  : `Too few cases match ${symbol}'s 60-session change (${mv.change >= 0 ? '+' : ''}${(mv.change * 100).toFixed(0)}%), so this matches its daily swing (${(mv.vol * 100).toFixed(1)}%) only.`}
+                {' '}{moveData.stocks} stocks that still trade, 10 years, so big falls are undercounted.
+              </div>
+            </div>
+          )}
           {isDrop && (
             <>
               <div>
                 Fell {(o.drop * 100).toFixed(0)}% from {usd(o.high)} ({day(o.highTimestamp)}) to {usd(o.low)} ({day(o.lowTimestamp)}); at {usd(o.close)} it
                 has {(o.back * 100).toFixed(0)}% of that back.
                 {o.near && <> What {o.near.n} past cases like this did:
-                  <div><b>Where it ended up:</b> {o.near.up}% were higher 3 months later (any stock, any day: {history.anyDayUp[63]}%){o.far ? `; ${o.far.up}% were higher a year later (any day: ${history.anyDayUp[252]}%), and ${o.far.regained}% had been back at the old high by then` : ''}.</div>
+                  <div><b>Where it ended up:</b> {o.near.up}% were higher 3 months later (any stock, any day: {history.anyDayUp[63]}%{mv && Math.abs(mv.cell[63].up - o.near.up) >= 5 ? `; the table above matches cases differently and gets ${mv.cell[63].up}%, so don't lean on either` : ''}){o.far ? `; ${o.far.up}% were higher a year later (any day: ${history.anyDayUp[252]}%), and ${o.far.regained}% had been back at the old high by then` : ''}.</div>
                   <div><b>Bounce high within 3 months</b> (before any lower low): usually {usd(o.range[0])} to {usd(o.range[2])}, typically {usd(o.range[1])}.</div>
                   <div><b>Touched at some point (it can do both):</b>{' '}
                     {[['3 months', o.near], ['a year', o.far]].filter(([, c]) => c).map(([name, c], i) => (
