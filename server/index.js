@@ -23,6 +23,7 @@ import { parseOptionDescription, toPolygonTicker, calcPremiumLeft, toYahooOption
 import { calculateRSI, calculateEMA, calculateStochastic } from './services/technicalAnalysis.js'
 import { RISK_FREE_RATE, bsCall, impliedVol, impliedVolCall, repriceFromClose } from './utils/blackScholes.js'
 import { captureDue, etClock, bookIsCurrent, parseNasdaqBook, quotesForLegs } from './utils/optionCloses.js'
+import { optionsRange } from './utils/optionsRange.js'
 import { parseNasdaqChain, weeklyExpiries, sessionsUntil, buildCallSpreads, pickSpreads, listedWidths, fadeStats, callExposure } from './utils/callSpreads.js'
 import { parseWebullOrders } from './services/webullParser.js'
 import { parseSchwabTransactions } from './services/schwabParser.js'
@@ -6208,6 +6209,28 @@ app.get('/api/option-quote-closes', requireAuth, (req, res) => {
     })
   } catch (e) {
     res.status(500).json({ success: false, error: e.message })
+  }
+})
+
+// ─── What options price in ───────────────────────────────────────────────────
+// Expected move and chance of finishing above given prices, for the chart's
+// Realistic bounce box.
+const rangeBookCache = new Map()
+app.get('/api/options-range', requireAuth, async (req, res) => {
+  try {
+    const symbol = String(req.query.symbol || '').toUpperCase()
+    if (!/^[A-Z.]{1,6}$/.test(symbol)) return res.status(400).json({ success: false, error: 'bad symbol' })
+    const levels = String(req.query.levels || '').split(',').map(Number).filter(v => v > 0 && Number.isFinite(v)).slice(0, 8)
+    let hit = rangeBookCache.get(symbol)
+    if (!hit || Date.now() - hit.at > 120000) {
+      for (const [k, v] of rangeBookCache) if (Date.now() - v.at > 600000) rangeBookCache.delete(k)
+      const iso = (days) => new Date(Date.now() + days * 86400000).toISOString().slice(0, 10)
+      hit = { at: Date.now(), book: await fetchOptionBook(symbol, iso(14), iso(300)) }
+      rangeBookCache.set(symbol, hit)
+    }
+    res.json({ success: true, symbol, spot: hit.book.spot, asOf: hit.book.asOf, session: currentUsSession(), levels, expiries: optionsRange(hit.book, levels) })
+  } catch (e) {
+    res.json({ success: false, error: e.message === 'no chain returned' ? 'none listed' : 'unavailable right now' })
   }
 })
 

@@ -15,6 +15,7 @@ import {
 } from 'recharts'
 import { fetchHistoricalPrices } from '../utils/yahooFinance'
 import { addIndicators } from '../utils/technicalIndicators'
+import BounceBox from './BounceBox'
 import { analyzeStructure, describeStructure, splitLiveBar, etDay } from '../utils/swingStructure'
 import { socketService } from '../services/socketService'
 import { getPref } from '../services/prefs'
@@ -748,6 +749,9 @@ function PriceChart({ symbol, trades, onClose, useServer = false, connected = fa
                 </div>
               )
             })()}
+            {showSwings && swingBars.symbol === symbol && swingBars.bars.length > 0 && (
+              <BounceBox symbol={symbol} bars={swingBars.bars} breakAbove={swing?.state.breakAbove ?? null} />
+            )}
             {anyPnl && (
               <div style={{ fontSize: 12, color: pnlHist.error ? '#dc2626' : '#666', margin: '0 0 6px', lineHeight: 1.5 }}>
                 {pnlHist.loading ? `Loading P&L history… ${pnlHist.done || 0}/${pnlHist.total || 0} days`
