@@ -17,6 +17,7 @@ export default function RecoveryView({ broker, onPickTicker, netPlusOpen = null 
   const [days, setDays] = useState(30)
   const [picked, setPicked] = useState({}) // leg key -> bought back
   const [expanded, setExpanded] = useState({})
+  const [q, setQ] = useState('')
 
   const text = isDark ? '#e2e8f0' : '#1e293b', mid = isDark ? '#94a3b8' : '#64748b'
   const surface = isDark ? '#0f172a' : '#ffffff', border = isDark ? '#334155' : '#e2e8f0'
@@ -41,10 +42,10 @@ export default function RecoveryView({ broker, onPickTicker, netPlusOpen = null 
 
   useEffect(() => {
     if (!open) return
-    const esc = (e) => { if (e.key === 'Escape') setOpen(false) }
+    const esc = (e) => { if (e.key !== 'Escape') return; if (q) { e.preventDefault(); setQ('') } else setOpen(false) }
     document.addEventListener('keydown', esc)
     return () => document.removeEventListener('keydown', esc)
-  }, [open])
+  }, [open, q])
 
   const rows = useMemo(() => {
     if (!data) return []
@@ -74,6 +75,9 @@ export default function RecoveryView({ broker, onPickTicker, netPlusOpen = null 
   }, [data, rows, days, picked, netPlusOpen])
   const rise = (v) => v == null ? 'not reached even at +300%' : `+${(v * 100).toFixed(1)}%`
 
+  // The search narrows what is listed. Totals and the break-even line stay whole.
+  const shown = rows.filter(r => (!q.trim() || q.toUpperCase().split(/[s,]+/).filter(Boolean).some(x => r.ticker.includes(x))))
+
   const sum = (f) => rows.reduce((a, r) => a + f(r), 0)
   const th = { padding: '4px 8px', textAlign: 'right', fontSize: 11, color: mid, fontWeight: 600, whiteSpace: 'nowrap', borderBottom: `1px solid ${border}` }
   const td = { padding: '5px 8px', textAlign: 'right', whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }
@@ -99,6 +103,8 @@ export default function RecoveryView({ broker, onPickTicker, netPlusOpen = null 
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 8 }}>
               <strong style={{ fontSize: 16 }}>Recovery: how much of a rebound you keep</strong>
               <span style={{ flex: 1 }} />
+              <input type="search" autoFocus value={q} onChange={e => setQ(e.target.value)} placeholder="Search ticker" aria-label="Search ticker"
+                style={{ width: 130, padding: '3px 8px', fontSize: 12.5, borderRadius: 6, border: `1px solid ${border}`, background: 'transparent', color: text }} />
               {HORIZONS.map(([d, l]) => <button key={d} style={tab(days === d)} onClick={() => setDays(d)}>{l}</button>)}
               <button style={tab(false)} onClick={() => setTick(t => t + 1)}>Refresh</button>
               <button onClick={() => setOpen(false)} aria-label="Close" style={{ background: 'none', border: 'none', color: mid, fontSize: 18, cursor: 'pointer' }}>✕</button>
@@ -125,7 +131,8 @@ export default function RecoveryView({ broker, onPickTicker, netPlusOpen = null 
                       <th style={th}>Buy back</th>
                     </tr></thead>
                     <tbody>
-                      {rows.map(r => (
+                      {shown.length === 0 && <tr><td colSpan={11} style={{ ...td, textAlign: 'left', color: mid }}>No stock you hold matches “{q.trim()}”.</td></tr>}
+                      {shown.map(r => (
                         <React.Fragment key={r.ticker}>
                           <tr style={{ borderTop: `1px solid ${border}`, verticalAlign: 'top' }}>
                             <td style={{ ...td, textAlign: 'left' }}>
@@ -165,7 +172,7 @@ export default function RecoveryView({ broker, onPickTicker, netPlusOpen = null 
                         </React.Fragment>
                       ))}
                       <tr style={{ borderTop: `2px solid ${border}`, verticalAlign: 'top', fontWeight: 700 }}>
-                        <td style={{ ...td, textAlign: 'left' }}>All</td><td style={td} /><td style={td} /><td style={td} /><td style={td} />
+                        <td style={{ ...td, textAlign: 'left' }}>All names</td><td style={td} /><td style={td} /><td style={td} /><td style={td} />
                         <td style={{ ...td, color: sum(r => r.down) >= 0 ? good : bad }}>{usd(sum(r => r.down))}</td>
                         {MOVES.map((m, i) => <React.Fragment key={m}>{cell(sum(r => r.now[i]), sum(r => r.after[i]), sum(r => r.stock[i]), rows.some(r => r.any))}</React.Fragment>)}
                         <td style={td}>{rows.some(r => r.any) && <div style={{ color: accent }}>{usd(sum(r => r.cost))}

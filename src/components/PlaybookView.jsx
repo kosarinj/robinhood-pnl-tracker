@@ -14,6 +14,7 @@ export default function PlaybookView({ broker, onPickTicker }) {
   const [err, setErr] = useState('')
   const [tick, setTick] = useState(0)
   const [only, setOnly] = useState(null)
+  const [q, setQ] = useState('')
 
   const text = isDark ? '#e2e8f0' : '#1e293b', mid = isDark ? '#94a3b8' : '#64748b'
   const surface = isDark ? '#0f172a' : '#ffffff', border = isDark ? '#334155' : '#e2e8f0'
@@ -33,13 +34,13 @@ export default function PlaybookView({ broker, onPickTicker }) {
   }, [open, broker, tick])
   useEffect(() => {
     if (!open) return
-    const esc = (e) => { if (e.key === 'Escape') setOpen(false) }
+    const esc = (e) => { if (e.key !== 'Escape') return; if (q) { e.preventDefault(); setQ('') } else setOpen(false) }
     document.addEventListener('keydown', esc)
     return () => document.removeEventListener('keydown', esc)
-  }, [open])
+  }, [open, q])
 
   const counts = useMemo(() => (data?.rows || []).reduce((a, r) => ({ ...a, [r.mode]: (a[r.mode] || 0) + 1 }), {}), [data])
-  const rows = (data?.rows || []).filter(r => !only || r.mode === only)
+  const rows = (data?.rows || []).filter(r => (!only || r.mode === only) && (!q.trim() || q.toUpperCase().split(/[s,]+/).filter(Boolean).some(x => r.ticker.includes(x))))
   const chip = (m, on = true) => ({ display: 'inline-block', padding: '2px 9px', borderRadius: 999, fontSize: 12, fontWeight: 700, whiteSpace: 'nowrap',
     color: on ? (isDark ? '#0f172a' : '#fff') : tone[MODES[m].tone], background: on ? tone[MODES[m].tone] : 'transparent', border: `1px solid ${tone[MODES[m].tone]}` })
 
@@ -99,12 +100,14 @@ export default function PlaybookView({ broker, onPickTicker }) {
               {Object.keys(MODES).filter(m => counts[m]).map(m => (
                 <button key={m} onClick={() => setOnly(o => o === m ? null : m)} style={{ ...chip(m, only === m), cursor: 'pointer', font: 'inherit', fontSize: 12, fontWeight: 700 }}>{MODES[m].label} {counts[m]}</button>))}
               <span style={{ flex: 1 }} />
+              <input type="search" autoFocus value={q} onChange={e => setQ(e.target.value)} placeholder="Search ticker" aria-label="Search ticker"
+                style={{ width: 130, padding: '3px 8px', fontSize: 12.5, borderRadius: 6, border: `1px solid ${border}`, background: 'transparent', color: text }} />
               <button onClick={() => setTick(t => t + 1)} style={{ padding: '3px 10px', fontSize: 12, borderRadius: 6, cursor: 'pointer', border: `1px solid ${border}`, background: 'transparent', color: mid, fontWeight: 600 }}>Refresh</button>
               <button onClick={() => setOpen(false)} aria-label="Close" style={{ background: 'none', border: 'none', color: mid, fontSize: 18, cursor: 'pointer' }}>✕</button>
             </div>
             {err && <div style={{ color: tone.bad }}>Could not load: {err}</div>}
             {!data && !err && <div style={{ color: mid }}>Reading prices and options for every stock you hold. This can take up to a minute…</div>}
-            {data && rows.length === 0 && <div style={{ color: mid }}>No stocks to show.</div>}
+            {data && rows.length === 0 && <div style={{ color: mid }}>{q.trim() ? `No stock you hold matches “${q.trim()}”${only ? ' in this mode' : ''}.` : 'No stocks to show.'}</div>}
             {rows.map(r => (
               <div key={r.ticker} style={{ borderTop: `1px solid ${border}`, padding: '10px 0', display: 'flex', flexWrap: 'wrap', gap: '6px 18px' }}>
                 <div style={{ flex: '1 1 230px', minWidth: 0 }}>
