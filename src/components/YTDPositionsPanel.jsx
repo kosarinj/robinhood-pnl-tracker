@@ -2677,6 +2677,14 @@ Inputs: Net + Open ${fmt(c.netPlusOpen)} at $${spot.toFixed(2)} · ${(c.pos || 0
         const total = sum(vals)
         const best = [...vals].sort((a, b) => b.v - a.v)[0], worst = [...vals].sort((a, b) => a.v - b.v)[0]
         const pctUp = vals.length ? up.length / vals.length : 0
+        // The Day P&L column's own total, for the same names. A name whose day
+        // can't be reported is counted as left out rather than as zero.
+        const dayRows = asOf ? [] : sorted.filter(r => r.dayPnl != null)
+        const day = dayRows.reduce((a, r) => a + r.dayPnl, 0)
+        const dayStock = dayRows.reduce((a, r) => a + (r.dayStockPnl || 0), 0)
+        const dayOut = sorted.filter(r => r.dayPnl == null && r.dayIncomplete).length
+        const dayPart = dayRows.filter(r => r.dayPartial).length
+        const plus = (v) => `${v >= 0 ? '+' : ''}${fmt(v)}`
         const period = asOf ? `${fmtDate(globalStart)} – ${fmtDate(asOf)}` : `since ${fmtDate(globalStart)}`
         const stat = (label, value, color, sub) => (
           <div style={{ minWidth: 0 }}>
@@ -2689,6 +2697,9 @@ Inputs: Net + Open ${fmt(c.netPlusOpen)} at $${spot.toFixed(2)} · ${(c.pos || 0
           <div className="floating-panel" style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '12px 28px',
             padding: '12px 16px', marginBottom: 12, borderRadius: 10, border: `1px solid ${border}`, background: surface }}>
             {stat(`Net + Open · ${period}`, fmt(total), pnlColor(total, isDark), `${vals.length} names`)}
+            {dayRows.length > 0 && stat('Day P&L', plus(day), pnlColor(day, isDark),
+              `stock ${plus(dayStock)} · options ${plus(day - dayStock)}`
+                + (dayOut ? ` · ${dayOut} left out` : '') + (dayPart ? ` · ${dayPart} partial` : ''))}
             {stat('Up', `${up.length}`, pnlColor(1, isDark), `${fmt(sum(up))}`)}
             {stat('Down', `${down.length}`, pnlColor(-1, isDark), `${fmt(sum(down))}`)}
             <div style={{ flex: '1 1 160px', minWidth: 140 }}>

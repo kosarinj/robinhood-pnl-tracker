@@ -6265,7 +6265,10 @@ const gaugeTable = JSON.parse(fs.readFileSync(new URL('./utils/gaugeStats.json',
 const playbookBars = new Map()
 async function playbookHistory(ticker) {
   const hit = playbookBars.get(ticker)
-  if (hit && Date.now() - hit.at < 10 * 60000) return hit.bars
+  // A copy taken before the close must not pass its part-day bar off as finished after it.
+  const then = hit && etClock(new Date(hit.at)), now = etClock(new Date())
+  const spansClose = hit && (then.date !== now.date || (then.mins < 16 * 60 && now.mins >= 16 * 60))
+  if (hit && !spansClose && Date.now() - hit.at < 10 * 60000) return hit.bars
   const bars = (await priceService.fetchHistoricalPrices(ticker, '2y', '1d')).filter(b => b.high > 0 && b.low > 0 && b.close > 0)
   if (!bars.length) throw new Error('no price history')
   playbookBars.set(ticker, { at: Date.now(), bars })
@@ -6298,16 +6301,19 @@ app.get('/api/playbook', requireAuth, async (req, res) => {
         const ticker = queue.shift()
         try {
           const all = await playbookHistory(ticker)
-          const { done } = splitLiveBar(all)
+          const { done, live } = splitLiveBar(all)
           const spot = prices[ticker]?.current || all[all.length - 1].close
           const prevClose = prices[ticker]?.prevClose || done[done.length - 1].close
           // After the close today's bar is complete, so the jump that matters is
           // from today's close to the extended-hours price.
           const lastDone = done[done.length - 1].close
-          const at = (bars, s) => { const a = analyzeStructure(bars); return classify({ a, turn: a && pendingTurn(bars, a.swings), bars, spot: s }) }
-          const c = at(done, spot)
+          const at = (bars, s, l = null) => { const a = analyzeStructure(bars); return classify({ a, turn: a && pendingTurn(bars, a.swings), bars, spot: s, live: l }) }
+          const c = at(done, spot, live)
           if (!c) throw new Error('not enough swings yet')
-          const before = at(done.slice(0, -1), done[done.length - 2].close)
+          // "New" means since the last close before today: the latest finished bar,
+          // unless that bar is today's.
+          const was = etClock(new Date(done[done.length - 1].timestamp)).date === clock.date ? done.slice(0, -1) : done
+          const before = at(was, was[was.length - 1].close)
           let book = null, planError = null
           try {
             try { book = await fetchOptionBook(ticker, clock.date, iso(14)) }
@@ -6338,7 +6344,7 @@ app.get('/api/playbook', requireAuth, async (req, res) => {
             : [c.turn != null && (spot < c.turn) === (c.turn > c.extreme) ? `${c.turn > c.extreme ? 'Bounce starts above' : 'Pullback starts under'} about $${c.turn.toFixed(2)}.` : '',
                c.breakAbove != null ? `Breakout above $${c.breakAbove.toFixed(2)}.` : '', c.breakBelow != null ? `Breakdown under $${c.breakBelow.toFixed(2)}.` : ''].filter(Boolean).join(' ')
           rows.push({
-            ticker, shares, lots: Math.floor(shares / 100), spot, change: spot - prevClose, mode: c.mode, why: c.why, next, was: before?.mode || null,
+            ticker, shares, lots: Math.floor(shares / 100), spot, change: spot - prevClose, mode: c.mode, needsClose: c.needsClose, why: c.why, next, was: before?.mode || null,
             stretched: c.stretched, earnings: inWeek ? e.date : null, gauge, week, plan, planError, optSpot: book?.spot || spot,
             have: week ? (open.get(ticker) || []).filter(l => l.expiry === week.expiry).sort((x, y) => x.strike - y.strike).map(l => `${l.side} ${l.n}× ${l.strike} ${l.type}`) : [],
           })

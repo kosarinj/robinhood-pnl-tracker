@@ -76,7 +76,7 @@ export default function RecoveryView({ broker, onPickTicker, netPlusOpen = null 
   const rise = (v) => v == null ? 'not reached even at +300%' : `+${(v * 100).toFixed(1)}%`
 
   // The search narrows what is listed. Totals and the break-even line stay whole.
-  const shown = rows.filter(r => (!q.trim() || q.toUpperCase().split(/[s,]+/).filter(Boolean).some(x => r.ticker.includes(x))))
+  const shown = rows.filter(r => (!q.trim() || q.toUpperCase().split(/[\s,]+/).filter(Boolean).some(x => r.ticker.includes(x))))
 
   const sum = (f) => rows.reduce((a, r) => a + f(r), 0)
   const th = { padding: '4px 8px', textAlign: 'right', fontSize: 11, color: mid, fontWeight: 600, whiteSpace: 'nowrap', borderBottom: `1px solid ${border}` }

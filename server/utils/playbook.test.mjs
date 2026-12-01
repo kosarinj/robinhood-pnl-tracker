@@ -5,7 +5,7 @@ import { analyzeStructure, pendingTurn } from '../../src/utils/swingStructure.js
 
 const bar = (c, i) => ({ timestamp: i * 864e5, open: c, high: c + 0.5, low: c - 0.5, close: c })
 const path = (...pts) => { const out = []; pts.forEach((p, k) => { if (!k) { out.push(p); return } const a = pts[k - 1], n = Math.round(Math.abs(p - a)); for (let j = 1; j <= n; j++) out.push(a + (p - a) * j / n) }); return out.map(bar) }
-const mode = (bars, spot = bars[bars.length - 1].close) => { const a = analyzeStructure(bars); return classify({ a, turn: a && pendingTurn(bars, a.swings), bars, spot }) }
+const mode = (bars, spot = bars[bars.length - 1].close, live = null) => { const a = analyzeStructure(bars); return classify({ a, turn: a && pendingTurn(bars, a.swings), bars, spot, live }) }
 
 assert.deepEqual(Object.keys(ADVICE).sort(), Object.keys(MODES).sort())
 const rise = [100, 120, 110, 135, 120, 150]
@@ -15,7 +15,17 @@ assert.equal(c.mode, 'falling')
 // Nearly at, then past, the bounce price.
 const need = c.turn - c.extreme
 assert.equal(mode(crash, c.extreme + 0.5 * need).mode, 'falling')
-assert.equal(mode(crash, c.extreme + 0.8 * need).mode, 'bounceStart')
+assert.equal(mode(crash, c.extreme + 0.8 * need).mode, 'nearBounce')
+assert.equal(mode(crash, c.turn - 0.01).mode, 'nearBounce') // never "starting" short of the line
+assert.equal(mode(crash, c.turn + 0.1).needsClose, true)
+assert.equal(mode(crash).needsClose, false)
+// A new low today moves the line down with it, and can't be the turn itself.
+{
+  const m = mode(crash, c.turn + 0.1, { low: c.extreme - 2, high: c.turn + 1 })
+  assert.equal(m.mode, 'nearBounce')
+  assert.match(m.why, /new low today/)
+  assert.ok(Math.abs(m.turn - (c.turn - 2)) < 1e-9 && m.extreme === c.extreme - 2)
+}
 assert.equal(mode(crash, c.turn + 0.1).mode, 'bounceStart')
 // A bounce big enough to confirm the low, with no higher low yet.
 assert.equal(mode(path(...rise, 90, 104)).mode, 'bouncing')
@@ -27,6 +37,7 @@ assert.equal(mode(lh, mode(lh).breakAbove + 1).level, mode(lh).breakAbove)
 assert.match(mode(lh, mode(lh).breakAbove + 1).why, /counts if it closes/)
 // A new low takes out the higher low: falling, not "higher low".
 const hl = path(...rise, 80, 110, 92, 100)
+assert.notEqual(mode(hl, 100, { low: mode(hl).hold - 1, high: 101 }).mode, 'higherLow')
 if (mode(hl).mode === 'higherLow') assert.notEqual(mode(hl, mode(hl).hold - 1).mode, 'higherLow')
 assert.equal(mode(Array.from({ length: 70 }, (_, i) => bar(100 + (i % 2), i))), null) // no swings at all
 const flat = [...path(...rise, 120), ...Array.from({ length: 20 }, (_, i) => bar(120 + (i % 2) * 0.5, 300 + i))]
@@ -80,6 +91,7 @@ for (const m of Object.keys(MODES)) {
   const p = hedgePlan({ mode: m, spot: 72, atr: 4, range, hold: 66, level: 70, rangeTop: 74, rangeBottom: 68, strikes, quote })
   assert.ok(p.put && p.put.strike <= 72, m)
   if (p.putSpread) assert.ok(p.putSpread.short <= p.put.strike - 2.4 + 1e-9 && p.putSpread.long < p.putSpread.short && p.putSpread.mid > 0 && p.putSpread.risk > 0, m)
+  if (m === 'nearBounce') assert.equal(p.callSpread, null)
   if (p.callSpread) assert.ok(p.callSpread.short >= 79 || m === 'range', m)
   if (['breakout', 'bouncing', 'bounceStart', 'higherLow', 'uptrend'].includes(m)) assert.equal(p.callSpread, null, m)
 }

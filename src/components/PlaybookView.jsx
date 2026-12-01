@@ -40,7 +40,7 @@ export default function PlaybookView({ broker, onPickTicker }) {
   }, [open, q])
 
   const counts = useMemo(() => (data?.rows || []).reduce((a, r) => ({ ...a, [r.mode]: (a[r.mode] || 0) + 1 }), {}), [data])
-  const rows = (data?.rows || []).filter(r => (!only || r.mode === only) && (!q.trim() || q.toUpperCase().split(/[s,]+/).filter(Boolean).some(x => r.ticker.includes(x))))
+  const rows = (data?.rows || []).filter(r => (!only || r.mode === only) && (!q.trim() || q.toUpperCase().split(/[\s,]+/).filter(Boolean).some(x => r.ticker.includes(x))))
   const chip = (m, on = true) => ({ display: 'inline-block', padding: '2px 9px', borderRadius: 999, fontSize: 12, fontWeight: 700, whiteSpace: 'nowrap',
     color: on ? (isDark ? '#0f172a' : '#fff') : tone[MODES[m].tone], background: on ? tone[MODES[m].tone] : 'transparent', border: `1px solid ${tone[MODES[m].tone]}` })
 
@@ -115,7 +115,7 @@ export default function PlaybookView({ broker, onPickTicker }) {
                     <button onClick={() => { if (onPickTicker) { setOpen(false); onPickTicker(r.ticker) } }} style={{ background: 'none', border: 'none', padding: 0, font: 'inherit', fontSize: 15, fontWeight: 700, color: text, cursor: 'pointer', textDecoration: 'underline', textUnderlineOffset: 2 }}>{r.ticker}</button>
                     <span>{usd(r.spot)}</span>
                     <span style={{ color: r.change >= 0 ? tone.good : tone.bad }}>{r.change >= 0 ? '+' : '−'}{usd(Math.abs(r.change))}</span>
-                    <span style={chip(r.mode)}>{MODES[r.mode].label}</span>
+                    <span style={chip(r.mode)}>{MODES[r.mode].label}{r.needsClose ? ' (if it closes here)' : ''}</span>
                   </div>
                   {r.was && r.was !== r.mode && <div style={{ fontSize: 12, color: accent, fontWeight: 700 }}>New: was “{MODES[r.was].label}”</div>}
                   <div style={{ fontSize: 12, color: mid }}>{r.why}.</div>
@@ -141,7 +141,7 @@ export default function PlaybookView({ broker, onPickTicker }) {
             {data && <div style={{ fontSize: 11.5, color: mid, lineHeight: 1.5, borderTop: `1px solid ${border}`, marginTop: 4, paddingTop: 6 }}>
               The mode organises what to do; it does not predict. The signals behind it tested at chance for direction, and the advice has not been backtested as a system.
               The gauge is measured: {data.stocks} stocks, 10 years, scaled to each stock’s own daily range, days left and today’s jump. Checked on data it wasn’t built from, highs passed the “1 in 4” line about 1 time in 4.
-              It knows nothing about news or earnings. Modes use completed days plus the current price. Option prices are midpoints{data.session !== 'regular' ? ' from the last session, so they will differ at the open, especially for a stock moving now' : ''}. One spread per put unless you choose otherwise.
+              It knows nothing about news or earnings. Modes use completed days plus the current price, before- and after-hours included; lines count on closes. Option prices are midpoints{data.session !== 'regular' ? ' from the last session, so they will differ at the open, especially for a stock moving now' : ''}. One spread per put unless you choose otherwise.
             </div>}
           </div>
         </div>, document.body)}
