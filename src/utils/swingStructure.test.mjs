@@ -110,6 +110,16 @@ for (let k = 30; k < long.length; k++) {
   else if (st) assert.ok(st.breakBelow != null || st.breakAbove != null || st.phase === 'forming')
 }
 
+// The bounce line also shows beside a breakout line, but never while a turn is forming.
+let beside = 0
+for (let k = 30; k < long.length; k++) {
+  const st = analyzeStructure(long.slice(0, k))?.state
+  if (!st) continue
+  assert.equal(st.legTurn == null, st.phase === 'forming')
+  if (st.turn) assert.deepEqual(st.legTurn, st.turn)
+  if (st.breakAbove != null && st.legTurn) { beside++; assert.match(describeStructure(st).detail, /(Bounce|Pullback) starts on a close/) }
+}
+assert.ok(beside > 0)
 assert.equal(analyzeStructure([]), null)
 
 // Today's bar is set aside until 4pm ET.

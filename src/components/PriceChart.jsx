@@ -1104,7 +1104,7 @@ function PriceChart({ symbol, trades, onClose, useServer = false, connected = fa
                         <ReferenceLine key={name} yAxisId="price" y={y} stroke="#c026d3" strokeWidth={1.5} strokeDasharray="2 3" ifOverflow="extendDomain"
                           label={{ value: `${name} ${y.toFixed(2)}`, position: 'insideTopLeft', fill: '#c026d3', fontSize: 10, fontWeight: 700 }} />
                       )),
-                    ...(swing.state.turn ? [swing.state.turn] : []).map(t => (
+                    ...(swing.state.legTurn ? [swing.state.legTurn] : []).map(t => (
                       <ReferenceLine key="turn" yAxisId="price" y={t.price} stroke="#64748b" strokeWidth={1} strokeDasharray="6 4" ifOverflow="extendDomain"
                         label={{ value: `${t.kind === 'bounce' ? 'Bounce' : 'Pullback'} starts ~${t.price.toFixed(2)}`, position: 'insideBottomLeft', fill: '#64748b', fontSize: 10, fontWeight: 700 }} />
                     )),

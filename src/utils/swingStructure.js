@@ -187,6 +187,10 @@ export function describeStructure(st, live = null) {
       notes.push('Trading past it now, but it only counts if it closes there.')
     }
   }
+  if (st.legTurn && !st.turn) {
+    const bounce = st.legTurn.kind === 'bounce'
+    notes.push(`${bounce ? 'Bounce' : 'Pullback'} starts on a close ${bounce ? 'above' : 'below'} about ${usd(st.legTurn.price)}, which would make ${usd(st.legTurn.extreme)} a swing ${bounce ? 'low' : 'high'}.`)
+  }
   if (live && (bottom ? live.low < st.extremePrice : live.high > st.extremePrice)) {
     notes.push(`Today has made a new ${bottom ? 'low' : 'high'}.`)
   }
@@ -349,6 +353,8 @@ export function analyzeStructure(rawBars, mult = ATR_MULT) {
       breakBelow,
       breakAbove,
       lastSwings: { high: lastOf('high'), low: lastOf('low') },
+      // The same line whatever else is drawn, unless a turn is already forming.
+      legTurn: !hold ? pendingTurn(bars, swings, mult) : null,
       // Only when there is no break line and nothing forming, i.e. no line at all.
       turn: breakBelow == null && breakAbove == null && !hold ? pendingTurn(bars, swings, mult) : null,
       watching: s > 0 ? 'bottom' : 'top',
