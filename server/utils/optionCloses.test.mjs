@@ -39,3 +39,29 @@ const r = quotesForLegs([
 assert.deepEqual(r.found.map(x => [x.bid, x.ask, x.mid]), [[1.88, 1.96, 1.92], [3, 3.2, 3.1], [5, 6, 5.5], [null, 0.02, null]])
 assert.equal(r.missing.length, 4) // crossed, listed twice, unquoted, not listed
 console.log('optionCloses: all tests passed')
+
+// Saved closes: newest per contract, and the one before today for the day's move.
+{
+  const { indexQuoteCloses, pickCloseBook } = await import('./optionCloses.js')
+  const rows = [
+    { contract_key: 'HOOD|20281221|150|C', mark_date: '2026-11-30', mid: 9.1, bid: 8.8, ask: 9.4, underlying: 70 },
+    { contract_key: 'HOOD|20281221|150|C', mark_date: '2026-12-01', mid: 9.6, bid: 9.3, ask: 9.9, underlying: 72 },
+    { contract_key: 'HOOD|20261204|70|P', mark_date: '2026-12-01', mid: null, bid: null, ask: 0.5 },
+  ]
+  const ev = indexQuoteCloses(rows, '2026-12-01')
+  assert.equal(ev.latest['HOOD|20281221|150|C'].mid, 9.6)
+  assert.equal(ev.prior['HOOD|20281221|150|C'].mid, 9.1)
+  assert.equal(ev.latest['HOOD|20281221|150|C'].underlying, 72)
+  assert.equal(ev.latest['HOOD|20261204|70|P'], undefined) // one-sided: not a price
+  // Next morning both closes are behind us: the latest is also the prior.
+  const am = indexQuoteCloses(rows, '2026-12-02')
+  assert.equal(am.latest['HOOD|20281221|150|C'].mid, 9.6)
+  assert.equal(am.prior['HOOD|20281221|150|C'].mid, 9.6)
+  assert.equal(indexQuoteCloses(rows, '2026-11-30').latest['HOOD|20281221|150|C'].mid, 9.1)
+  const i = { mid: 1, markDate: '2026-12-01' }, n = { mid: 2, markDate: '2026-12-01', src: 'nasdaq' }
+  assert.equal(pickCloseBook(i, n), i)
+  assert.equal(pickCloseBook({ ...i, markDate: '2026-11-30' }, n), n)
+  assert.equal(pickCloseBook(null, n), n)
+  assert.equal(pickCloseBook(null, null), null)
+  console.log('saved closes: ok')
+}

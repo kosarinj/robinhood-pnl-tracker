@@ -3727,6 +3727,10 @@ export class DatabaseService {
     })()
   }
 
+  getOptionQuoteClosesSince(fromDate) {
+    return db.prepare('SELECT * FROM option_quote_closes WHERE mark_date >= ?').all(fromDate)
+  }
+
   getOptionQuoteCloses(markDate) {
     return db.prepare('SELECT * FROM option_quote_closes WHERE mark_date = ?').all(markDate)
   }

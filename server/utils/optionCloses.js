@@ -27,6 +27,31 @@ export function captureDue(now, lastAtMs) {
   return !lastAtMs || now.getTime() - lastAtMs >= gap * 60000 - 5000
 }
 
+/**
+ * Saved closing books, by contract. `latest` is the newest on or before today;
+ * `prior` the newest from before today, i.e. the close a day's move is
+ * measured from -- the same rule the stock side uses for its previous close.
+ * Rows without a two-sided mid are skipped: half a market is not a price.
+ */
+export function indexQuoteCloses(rows, today) {
+  const latest = {}, prior = {}
+  const sorted = [...rows].sort((a, b) => (a.mark_date < b.mark_date ? 1 : a.mark_date > b.mark_date ? -1 : 0))
+  for (const r of sorted) {
+    if (!(r.mid > 0) || r.mark_date > today) continue
+    const v = { mid: r.mid, bid: r.bid || 0, ask: r.ask || 0, markDate: r.mark_date, underlying: r.underlying > 0 ? r.underlying : null, src: 'nasdaq' }
+    if (!latest[r.contract_key]) latest[r.contract_key] = v
+    if (r.mark_date < today && !prior[r.contract_key]) prior[r.contract_key] = v
+  }
+  return { latest, prior }
+}
+
+/** Of two stored closing books for one contract, the later; IBKR on a tie. */
+export function pickCloseBook(ibkr, saved) {
+  if (!ibkr) return saved || null
+  if (!saved) return ibkr
+  return saved.markDate > ibkr.markDate ? saved : ibkr
+}
+
 /** "NOV 30, 2026 12:15 PM ET" -> { date, mins }, or null without a time. */
 export function parseAsOf(s) {
   const m = String(s || '').match(/([A-Z]{3})[A-Z]* (\d{1,2}), (\d{4})\s+(\d{1,2}):(\d{2})\s*([AP])M/i)

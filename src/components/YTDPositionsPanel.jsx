@@ -25,6 +25,8 @@ const MARK_SOURCE_LABELS = [
   ['quote', 'live Polygon quote'],
   ['ibkrClose', "today's closing IBKR bid/ask"],
   ['agedIbkrClose', "today's closing IBKR book, aged for the stock's move since"],
+  ['savedClose', 'the last closing bid/ask (saved from Nasdaq)'],
+  ['agedSavedClose', "the last closing bid/ask, aged for the stock's move since"],
   ['today', "today's Polygon print"],
   ['agedToday', "today's 4pm print, aged for the after-hours move"],
   ['agedClose', 'a stale print aged forward for the underlying'],
@@ -1571,7 +1573,7 @@ export default function YTDPositionsPanel({ pnlData = [], broker = 'all', onPick
              : r.openMarkBasis === 'market' ? ' · from real market prices' : '')
           + markSourceNote(r.openMarkSources)}
         style={{ fontWeight: 700, color: pnlColor(r.openUnrealizedPnL, isDark) }}>
-        {r.openUnrealizedPnL != null ? `${asOf ? '~' : ''}${fmt(r.openUnrealizedPnL)}` : '—'}
+        {r.openUnrealizedPnL != null ? `${asOf && !(r.asOfMarks && r.asOfMarks.estimated + r.asOfMarks.missing === 0) ? '~' : ''}${fmt(r.openUnrealizedPnL)}` : '—'}
         {r.openMarkBasis === 'model' && <span style={{ fontSize: 10, color: '#f59e0b' }}> ~est</span>}
         {r.openMarkBasis === 'mixed' && <span style={{ fontSize: 10, color: '#f59e0b' }}> ~</span>}
         {r.openIncomplete > 0 && <span style={{ fontSize: 10, color: '#f59e0b' }}
@@ -2646,7 +2648,7 @@ Inputs: Net + Open ${fmt(c.netPlusOpen)} at $${spot.toFixed(2)} · ${(c.pos || 0
 
       {asOf && (
         <div style={{ padding: '10px 14px', borderRadius: '8px', background: isDark ? '#2e1e47' : '#f3e8ff', border: `1px solid ${isDark ? '#5b3a8a' : '#d8b4fe'}`, color: isDark ? '#e2e8f0' : '#6b21a8', marginBottom: '12px', fontSize: '13px' }}>
-          🕒 <strong>As of {fmtDate(asOf)}</strong> — trades after this date are excluded. Realized P&L, open premium, and stock positions/values reflect that day (stock priced at its close). <em>Open P&L is a Black–Scholes estimate</em> (marked “~”; no historical option quotes exist), and Day P&L / Wk% are blank for past dates.
+          🕒 <strong>As of {fmtDate(asOf)}</strong> — trades after this date are excluded. Realized P&L, open premium, and stock positions/values reflect that day (stock priced at its close). {(() => { const m = rows.reduce((a, r) => { const x = r.asOfMarks; if (x) { a.saved += x.saved; a.estimated += x.estimated; a.missing += x.missing } return a }, { saved: 0, estimated: 0, missing: 0 }); const n = m.saved + m.estimated + m.missing; return !n ? <>Open P&L: no open options that day.</> : m.saved === n ? <>Open P&L is priced from that day’s saved closing bid/ask for all {n} open legs.</> : <><em>Open P&L is partly estimated</em> (marked “~”): {m.saved} of {n} open legs priced from that day’s saved closing bid/ask{m.estimated ? `, ${m.estimated} sold calls estimated with Black–Scholes` : ''}{m.missing ? `, ${m.missing} left at what was paid (no price saved; closing prices are saved from Nov 30, 2026)` : ''}.</> })()} Day P&L / Wk% are blank for past dates.
         </div>
       )}
 
@@ -3518,6 +3520,8 @@ function OpenContractsPopover({ ticker, detail, stock, anchor, onClose, onEarnin
   }, [detail, anchor.left, vw, narrow])
 
   const label = {
+    ibkr: ['live bid/ask', '#22c55e'],
+    savedClose: ['closing bid/ask', '#22c55e'],
     quote: ['market', '#22c55e'],
     today: ['traded today', '#22c55e'],
     agedClose: ['aged', '#f59e0b'],

@@ -22,7 +22,7 @@ import axios from 'axios'
 import { parseOptionDescription, toPolygonTicker, calcPremiumLeft, toYahooOptionTicker } from './utils/optionUtils.js'
 import { calculateRSI, calculateEMA, calculateStochastic } from './services/technicalAnalysis.js'
 import { RISK_FREE_RATE, bsCall, impliedVol, impliedVolCall, repriceFromClose } from './utils/blackScholes.js'
-import { captureDue, etClock, bookIsCurrent, parseNasdaqBook, quotesForLegs } from './utils/optionCloses.js'
+import { captureDue, etClock, bookIsCurrent, parseNasdaqBook, quotesForLegs, indexQuoteCloses, pickCloseBook } from './utils/optionCloses.js'
 import { optionsRange } from './utils/optionsRange.js'
 import { indexQuote } from './utils/indexQuote.js'
 import { emptyLongPuts, bookLongPut } from './utils/longPuts.js'
@@ -2881,6 +2881,7 @@ app.get('/api/options-pnl/ytd', requireAuth, async (req, res) => {
     // panels disagreed. Mirroring the tracker keeps Open Premium / Open P&L consistent.
     const openPremiumByTicker = {}
     const openUnrealizedByTicker = {}
+    const asOfMarksByTicker = {}
     // Short calls alone, kept apart from openUnrealizedByTicker (which includes
     // long legs) because the weekly change is asked about the sold side.
     const openShortCallPnlByTicker = {}
@@ -3283,13 +3284,44 @@ app.get('/api/options-pnl/ytd', requireAuth, async (req, res) => {
       const dayMs = 24 * 3600 * 1000
       const closeAgeDays = (markDate) =>
         Math.round((new Date(`${todayET}T00:00:00Z`) - new Date(`${markDate}T00:00:00Z`)) / dayMs)
+      // Every held leg's closing bid/ask, saved by captureQuoteCloses off the
+      // Nasdaq chain. IBKR's stored books cover only the contracts the recorder
+      // subscribes to (about 40); these cover the rest. Each carries the stock
+      // price it was taken at, so ageing it needs no lookup.
+      const quoteCloses = indexQuoteCloses(databaseService.getOptionQuoteClosesSince(
+        new Date(Date.parse(`${todayET}T00:00:00Z`) - CLOSE_MAX_AGE_DAYS * dayMs).toISOString().slice(0, 10)), todayET)
+      const legKey = (parsed) => optionKey(parsed.ticker, `${parsed.year}-${parsed.month}-${parsed.day}`, parsed.strike, parsed.type)
       const ibkrCloseBook = (parsed) => {
         if (!parsed) return null
-        const k = optionKey(parsed.ticker, `${parsed.year}-${parsed.month}-${parsed.day}`,
-          parsed.strike, parsed.type)
-        const v = ibkrCloses[k]
-        if (!v || !(v.mid > 0)) return null
-        return closeAgeDays(v.markDate) <= CLOSE_MAX_AGE_DAYS ? v : null
+        const k = legKey(parsed)
+        const ok = (v) => v && v.mid > 0 && closeAgeDays(v.markDate) <= CLOSE_MAX_AGE_DAYS ? v : null
+        return pickCloseBook(ok(ibkrCloses[k]), ok(quoteCloses.latest[k]))
+      }
+      /**
+       * After the bell the saved closing book comes FIRST, ahead of the day's
+       * last print. Options stop quoting at 16:00, the live IBKR mark expires
+       * minutes later, and the next source down was each contract's last trade:
+       * on a thin LEAP that is often a fill at the ask, hours old, and it made
+       * HOOD's Net + Open read about -2,000 every evening and -400 every
+       * morning, when the date check rolled over to the saved close.
+       *
+       * A print from today still beats a close from an earlier day, so a
+       * failed capture can't swap a fresh price for a stale one.
+       */
+      const pastBell = currentUsSession() !== 'regular'
+      const closeFirst = (parsed, ticker, symbol) => {
+        if (!pastBell || !parsed) return null
+        const c = agedIbkrClose(parsed, ticker)
+        if (!c) return null
+        const printedToday = optFresh[symbol] != null || optToday[symbol] > 0
+        return !printedToday || c.book.markDate === todayET ? c : null
+      }
+      // The close before that one, from the same source, for the day's move:
+      // same feed at both ends, as with the live IBKR book.
+      const closePrev = (parsed, book) => {
+        if (!parsed || !book) return null
+        if (book.src === 'nasdaq') { const v = quoteCloses.prior[legKey(parsed)]; return v?.mid > 0 ? v.mid : null }
+        return ibkrPrev(parsed)
       }
       // The underlying's close on the date each stored book was taken, so the
       // option is aged from the same moment -- not from an unrelated day.
@@ -3320,9 +3352,10 @@ app.get('/api/options-pnl/ytd', requireAuth, async (req, res) => {
       const agedIbkrClose = (parsed, ticker) => {
         const book = ibkrCloseBook(parsed)
         if (!book) return null
-        const raw = { mark: book.mid, book, basis: 'ibkrClose' }
+        const saved = book.src === 'nasdaq'
+        const raw = { mark: book.mid, book, basis: saved ? 'savedClose' : 'ibkrClose' }
         const undNow = stockByTicker[ticker]
-        const undThen = undAtCloseByKey[`${ticker}|${book.markDate}`]
+        const undThen = book.underlying > 0 ? book.underlying : undAtCloseByKey[`${ticker}|${book.markDate}`]
         // Below a tenth of a percent the ageing cannot say anything the close
         // does not already, and running it only adds a model's assumptions.
         if (!(undNow > 0) || !(undThen > 0) || Math.abs(undNow - undThen) / undThen <= 0.001) return raw
@@ -3338,7 +3371,7 @@ app.get('/api/options-pnl/ytd', requireAuth, async (req, res) => {
           type: parsed.type, closeMark: book.mid, S0: undThen, S1: undNow,
           K: parsed.strike, T0, T1, sigma, r: RISK_FREE_RATE,
         })
-        return aged > 0 ? { mark: aged, book, basis: 'agedIbkrClose' } : raw
+        return aged > 0 ? { mark: aged, book, basis: saved ? 'agedSavedClose' : 'agedIbkrClose' } : raw
       }
       // Raw bid/ask per contract, for the realistic cost of getting out.
       const optQuote = {}
@@ -3515,13 +3548,14 @@ app.get('/api/options-pnl/ytd', requireAuth, async (req, res) => {
         // one position must not price it differently.
         const ibkrQuote = ibkrBook(parseOptionDescription(entry.symbol || ''))
         const ibkrMark = ibkrQuote?.mid > 0 ? ibkrQuote.mid : null
-        const usedQuote = ibkrMark != null || optFresh[entry.symbol] != null
-        let currentOptionPrice = ibkrMark ?? optFresh[entry.symbol]
+        const early = ibkrMark == null ? closeFirst(parsed, ticker, entry.symbol) : null
+        const usedQuote = ibkrMark != null || (!early && optFresh[entry.symbol] != null)
+        let currentOptionPrice = ibkrMark ?? (early ? early.mark : optFresh[entry.symbol])
         // Which basis this mark is on decides what it can legitimately be
         // compared against. 'quote' and 'close' both come from the market;
         // 'model' is a Black-Scholes estimate and is only comparable to another
         // run of the same model.
-        let markBasis = ibkrMark != null ? 'ibkr' : (usedQuote ? 'quote' : null)
+        let markBasis = ibkrMark != null ? 'ibkr' : early ? early.basis : (usedQuote ? 'quote' : null)
         if (currentOptionPrice == null && optToday[entry.symbol] > 0) {
           currentOptionPrice = optToday[entry.symbol]
           markBasis = agedAfterHours.has(entry.symbol) ? 'agedToday' : 'today'
@@ -3529,7 +3563,7 @@ app.get('/api/options-pnl/ytd', requireAuth, async (req, res) => {
         // Today's closing IBKR book, aged. Ahead of the Polygon stale close and
         // the model because it is a real two-sided market in THIS contract from
         // today, which neither of those can claim.
-        let ibkrCloseQuote = null
+        let ibkrCloseQuote = early ? early.book : null
         if (currentOptionPrice == null) {
           const c = agedIbkrClose(parsed, ticker)
           if (c) { currentOptionPrice = c.mark; markBasis = c.basis; ibkrCloseQuote = c.book }
@@ -3634,7 +3668,7 @@ app.get('/api/options-pnl/ytd', requireAuth, async (req, res) => {
           // the order-flow recorder was up, which is when the marks were at
           // their most trustworthy.
           const isMarket = markBasis === 'ibkr' || markBasis === 'quote' || markBasis === 'today'
-            || markBasis === 'ibkrClose'
+            || markBasis === 'ibkrClose' || markBasis === 'savedClose'
           const prevBasis = openBasisByTicker[ticker]
           const thisBasis = isMarket ? 'market' : 'model'
           openBasisByTicker[ticker] = !prevBasis ? thisBasis
@@ -3665,7 +3699,10 @@ app.get('/api/options-pnl/ytd', requireAuth, async (req, res) => {
           // and it matches the mark Net + Open is using, which is the whole
           // point of storing the closes.
           const ibkrPrevMark = ibkrMark != null ? ibkrPrev(parsed) : null
-          if (ibkrMark != null && ibkrPrevMark != null) {
+          const earlyPrev = early ? closePrev(parsed, early.book) : null
+          if (early && earlyPrev > 0) {
+            dayOptPerShare = earlyPrev - currentOptionPrice
+          } else if (ibkrMark != null && ibkrPrevMark != null) {
             dayOptPerShare = ibkrPrevMark - ibkrMark
           } else if ((optFresh[entry.symbol] > 0 || optToday[entry.symbol] > 0) && prevMkt > 0) {
             // A LIVE quote against yesterday's close. Both market, both current.
@@ -3705,12 +3742,13 @@ app.get('/api/options-pnl/ytd', requireAuth, async (req, res) => {
             openDailyByTicker[ticker] = (openDailyByTicker[ticker] || 0) + dollars
             const bs = dayBasisByTicker[ticker] || (dayBasisByTicker[ticker] = { market: 0, model: 0 })
             let legBasis
-            if ((optFresh[entry.symbol] > 0 || optToday[entry.symbol] > 0) && prevMkt > 0) { bs.market += 1; legBasis = 'market' }
+            if (early && earlyPrev > 0) { bs.market += 1; legBasis = 'market' }
+            else if ((optFresh[entry.symbol] > 0 || optToday[entry.symbol] > 0) && prevMkt > 0) { bs.market += 1; legBasis = 'market' }
             else if (openPrevUnderlying[ticker] > 0 && stockByTicker[ticker] > 0) { bs.model += 1; legBasis = 'model' }
             else { bs.market += 1; legBasis = 'market' }     // two daily prints
             recordDayLeg(ticker, {
               symbol: entry.symbol, ...legIdent(parsed), contracts: effContracts, side: 'short',
-              prevMark: prevMkt > 0 ? prevMkt : null, nowMark: currentOptionPrice,
+              prevMark: early && earlyPrev > 0 ? earlyPrev : prevMkt > 0 ? prevMkt : null, nowMark: currentOptionPrice,
               perShare: dayOptPerShare, dollars, basis: legBasis,
               // daySplit charges only the part held overnight the overnight move
               // and prices the rest from its entry price, so dollars can differ
@@ -3760,10 +3798,12 @@ app.get('/api/options-pnl/ytd', requireAuth, async (req, res) => {
         const ibkrLegMark = ibkrLegQuote?.mid > 0 ? ibkrLegQuote.mid : null
         // Today's closing book sits between a live quote and a stale print, for
         // the same reason as the loop above.
-        const legClose = ibkrLegMark == null && optFresh[leg.symbol] == null && !(optToday[leg.symbol] > 0)
-          ? agedIbkrClose(leg.parsed, ticker) : null
-        let nowMark = ibkrLegMark ?? optFresh[leg.symbol] ?? legClose?.mark ?? optClose[leg.symbol] ?? null
+        const early = ibkrLegMark == null ? closeFirst(leg.parsed, ticker, leg.symbol) : null
+        const legClose = early || (ibkrLegMark == null && optFresh[leg.symbol] == null && !(optToday[leg.symbol] > 0)
+          ? agedIbkrClose(leg.parsed, ticker) : null)
+        let nowMark = ibkrLegMark ?? (early ? early.mark : optFresh[leg.symbol]) ?? legClose?.mark ?? optClose[leg.symbol] ?? null
         let shortBasis = ibkrLegMark != null ? 'ibkr'
+          : early ? early.basis
           : optFresh[leg.symbol] != null ? 'quote'
           : optToday[leg.symbol] > 0 ? (agedAfterHours.has(leg.symbol) ? 'agedToday' : 'today')
           : legClose ? legClose.basis
@@ -3796,7 +3836,7 @@ app.get('/api/options-pnl/ytd', requireAuth, async (req, res) => {
         // stale closes and still report "from real market prices".
         {
           const isMarket = shortBasis === 'ibkr' || shortBasis === 'quote' || shortBasis === 'today'
-            || shortBasis === 'ibkrClose'
+            || shortBasis === 'ibkrClose' || shortBasis === 'savedClose'
           const thisBasis = isMarket ? 'market' : 'model'
           const prev = openBasisByTicker[ticker]
           openBasisByTicker[ticker] = !prev ? thisBasis : prev === thisBasis ? thisBasis : 'mixed'
@@ -3849,7 +3889,7 @@ app.get('/api/options-pnl/ytd', requireAuth, async (req, res) => {
         const nowForDay = (ibkrLegMark != null && prevIbkr == null)
           ? (optFresh[leg.symbol] ?? optClose[leg.symbol] ?? nowMark)
           : nowMark
-        const prevMark = prevIbkr ?? optPrevClose[leg.symbol]
+        const prevMark = prevIbkr ?? (early ? closePrev(leg.parsed, early.book) : null) ?? optPrevClose[leg.symbol]
         if (prevMark > 0) {
           // Short: the position gains as the mark falls.
           const perShare = prevMark - nowForDay
@@ -3890,9 +3930,10 @@ app.get('/api/options-pnl/ytd', requireAuth, async (req, res) => {
         // this leaves behind if the long side is excluded.
         const ibkrLongQuote = ibkrBook(leg.parsed)
         const ibkrLongMark = ibkrLongQuote?.mid > 0 ? ibkrLongQuote.mid : null
-        const longClose = ibkrLongMark == null && optFresh[leg.symbol] == null && !(optToday[leg.symbol] > 0)
-          ? agedIbkrClose(leg.parsed, ticker) : null
-        let nowMark = ibkrLongMark ?? optFresh[leg.symbol] ?? longClose?.mark ?? optClose[leg.symbol] ?? null
+        const earlyLong = ibkrLongMark == null ? closeFirst(leg.parsed, ticker, leg.symbol) : null
+        const longClose = earlyLong || (ibkrLongMark == null && optFresh[leg.symbol] == null && !(optToday[leg.symbol] > 0)
+          ? agedIbkrClose(leg.parsed, ticker) : null)
+        let nowMark = ibkrLongMark ?? (earlyLong ? earlyLong.mark : optFresh[leg.symbol]) ?? longClose?.mark ?? optClose[leg.symbol] ?? null
         // Which feed that came from. The short side has tracked this all along;
         // the long side never did, so on a book that is mostly bought contracts
         // the Open P&L source read as though only the short legs had one.
@@ -3901,6 +3942,7 @@ app.get('/api/options-pnl/ytd', requireAuth, async (req, res) => {
         // and the two must agree, or the same feed reads as market on one leg
         // and an estimate on the other.
         let longBasis = ibkrLongMark != null ? 'ibkr'
+          : earlyLong ? earlyLong.basis
           : optFresh[leg.symbol] != null ? 'quote'
           : optToday[leg.symbol] > 0 ? (agedAfterHours.has(leg.symbol) ? 'agedToday' : 'today')
           : longClose ? longClose.basis
@@ -3937,7 +3979,7 @@ app.get('/api/options-pnl/ytd', requireAuth, async (req, res) => {
           // Same line as the short side: a live book, a live quote or a print
           // from today is market data; a stale close and exercise value are not.
           const isMarket = longBasis === 'ibkr' || longBasis === 'quote' || longBasis === 'today'
-            || longBasis === 'ibkrClose'
+            || longBasis === 'ibkrClose' || longBasis === 'savedClose'
           const thisBasis = isMarket ? 'market' : 'model'
           const prev = openBasisByTicker[ticker]
           openBasisByTicker[ticker] = !prev ? thisBasis : prev === thisBasis ? thisBasis : 'mixed'
@@ -3973,7 +4015,11 @@ app.get('/api/options-pnl/ytd', requireAuth, async (req, res) => {
         // the afternoon the live book was switched on, and it would repeat daily
         // rather than wash out.
         const prevIbkrLong = ibkrLongMark != null ? ibkrPrev(leg.parsed) : null
-        if (ibkrLongMark != null && prevIbkrLong != null) {
+        const prevEarlyLong = earlyLong ? closePrev(leg.parsed, earlyLong.book) : null
+        if (earlyLong && prevEarlyLong > 0) {
+          dayLongPerShare = nowMark - prevEarlyLong
+          basis = 'market'
+        } else if (ibkrLongMark != null && prevIbkrLong != null) {
           dayLongPerShare = ibkrLongMark - prevIbkrLong
           basis = 'market'
         } else if (optFresh[leg.symbol] > 0 && prevMark > 0) {
@@ -4077,6 +4123,39 @@ app.get('/api/options-pnl/ytd', requireAuth, async (req, res) => {
           openShortLots.push(lot)
         })
       })
+      // Saved closing books from that very day price every open leg, bought or
+      // sold, call or put. Before captures began (Nov 30, 2026) there are none,
+      // and the estimate below is all there is; each ticker says which it got.
+      const onDay = indexQuoteCloses(databaseService.getOptionQuoteCloses(asOf), asOf).latest
+      const ibkrOnDay = Object.fromEntries(Object.entries({
+        ...databaseService.getLatestIbkrOptionCloses(orderFlowOwner(), asOf),
+        ...databaseService.getLatestIbkrOptionCloses(userId, asOf),
+      }).filter(([, v]) => v.markDate === asOf))
+      const savedOn = (parsed) => {
+        const k = optionKey(parsed.ticker, `${parsed.year}-${parsed.month}-${parsed.day}`, parsed.strike, parsed.type)
+        return pickCloseBook(ibkrOnDay[k], onDay[k])
+      }
+      const tally = (t, kind) => { const m = asOfMarksByTicker[t] || (asOfMarksByTicker[t] = { saved: 0, estimated: 0, missing: 0 }); m[kind] += 1 }
+      const pricedFromSaved = new Set()
+      Object.values(lifoStacks).forEach(stacks => {
+        for (const side of ['short', 'long']) {
+          for (const lot of stacks[side]) {
+            if (!(lot.remaining > 0) || !lot.parsed?.ticker) continue
+            const book = savedOn(lot.parsed)
+            if (!book) continue
+            const t = lot.parsed.ticker, shares = lot.remaining * 100, paid = lot.ppc / 100
+            openUnrealizedByTicker[t] = (openUnrealizedByTicker[t] || 0) + (side === 'short' ? paid - book.mid : book.mid - paid) * shares
+            pricedFromSaved.add(lot)
+            tally(t, 'saved')
+          }
+        }
+      })
+      Object.values(lifoStacks).forEach(stacks => {
+        for (const lot of [...stacks.short, ...stacks.long]) {
+          if (lot.remaining > 0 && lot.parsed?.ticker && !pricedFromSaved.has(lot)
+              && !(stacks.short.includes(lot) && lot.parsed.type === 'call')) tally(lot.parsed.ticker, 'missing')
+        }
+      })
       // Underlying close on the as-of date for the open tickers (cached historical).
       const openTickers = [...new Set(openShortLots.map(l => l.parsed.ticker))]
       const asOfUnderlying = {}
@@ -4086,10 +4165,13 @@ app.get('/api/options-pnl/ytd', requireAuth, async (req, res) => {
       openShortLots.forEach(lot => {
         const ticker = lot.parsed.ticker
         const underlying = asOfUnderlying[ticker]
+        if (pricedFromSaved.has(lot)) return
         const entry = shortEntryBySymbol[lot.symbol] // short_call_entries are calls; puts skipped
-        if (!(underlying > 0) || !entry) return
+        // Puts were counted above; only calls reach the estimate.
+        if (!(underlying > 0) || !entry) { if (lot.parsed.type === 'call') tally(ticker, 'missing'); return }
         const mark = modelOptionMark(entry, lot.parsed, underlying, asOf)
-        if (!(mark > 0)) return
+        if (!(mark > 0)) { if (lot.parsed.type === 'call') tally(ticker, 'missing'); return }
+        tally(ticker, 'estimated')
         const premiumPerShare = lot.ppc / 100
         const shares = lot.remaining * 100
         openUnrealizedByTicker[ticker] = (openUnrealizedByTicker[ticker] || 0) + (premiumPerShare - mark) * shares
@@ -4589,6 +4671,8 @@ app.get('/api/options-pnl/ytd', requireAuth, async (req, res) => {
           realizedSpreadPuts: r2(e.realizedSpreadPuts),
           openPremium: r2(openPremiumByTicker[e.ticker] || 0),
           openUnrealizedPnL: openUnrealizedByTicker[e.ticker] != null ? r2(openUnrealizedByTicker[e.ticker]) : null,
+          // As-of only: how this ticker's open legs were priced that day.
+          asOfMarks: asOf ? asOfMarksByTicker[e.ticker] || null : undefined,
           // Open P&L projected forward on theta alone (underlying held flat).
           // { "1": {pnl, expiredLegs, totalLegs}, "2": …, "3": … }
           // Open option P&L if this underlying moved x% right now, keyed by
@@ -5078,6 +5162,22 @@ app.get('/api/debug-open-breakdown', requireAuth, async (req, res) => {
     const open = databaseService.getOpenOptionPositions(userId)
     const entries = databaseService.getShortCallEntries(userId)
     const today = todayStrLocal()
+    // Same first choices as the row it explains: a live IBKR book, then after
+    // the bell the saved closing bid/ask. Without them this popup priced off
+    // prints and a model, and disagreed with the Net + Open it sits under.
+    const etToday = etClock().date
+    const savedLatest = indexQuoteCloses(databaseService.getOptionQuoteClosesSince(
+      new Date(Date.parse(`${etToday}T00:00:00Z`) - 10 * 864e5).toISOString().slice(0, 10)), etToday).latest
+    const pastBell = currentUsSession() !== 'regular'
+    const firstMark = (parsed) => {
+      if (!parsed) return null
+      const exp = `${parsed.year}-${parsed.month}-${parsed.day}`
+      const live = optionMark(userId, parsed.ticker, exp, parsed.strike, parsed.type)
+        || optionMark(orderFlowOwner(), parsed.ticker, exp, parsed.strike, parsed.type)
+      if (live?.mid > 0) return { mark: live.mid, basis: 'ibkr' }
+      const v = pastBell ? savedLatest[optionKey(parsed.ticker, exp, parsed.strike, parsed.type)] : null
+      return v ? { mark: v.mid, basis: 'savedClose', closeDate: v.markDate } : null
+    }
 
     // Short legs from the OPEN POSITIONS, the same source as the longs below.
     //
@@ -5131,9 +5231,11 @@ app.get('/api/debug-open-breakdown', requireAuth, async (req, res) => {
 
       const polyTicker = toPolygonTicker(e.symbol)
       let mark = null, basis = null, volume = null
+      const first = firstMark(parsed)
+      if (first) { mark = first.mark; basis = first.basis; row.closeDate = first.closeDate }
       if (polygonKey && polyTicker && parsed) {
         const q = await fetchOptionQuote(polyTicker, polygonKey)
-        if (q.mid > 0) { mark = q.mid; basis = 'quote' }
+        if (mark == null && q.mid > 0) { mark = q.mid; basis = 'quote' }
         try {
           const url = `https://api.polygon.io/v3/snapshot/options/${parsed.ticker}/${polyTicker}`
           const snap = (await axios.get(url, { params: { apiKey: polygonKey }, timeout: 6000 })).data?.results
@@ -5176,9 +5278,11 @@ app.get('/api/debug-open-breakdown', requireAuth, async (req, res) => {
       if (expiry < today) { row.skipped = 'expired'; rows.push(row); continue }
       const polyTicker = toPolygonTicker(p.symbol)
       let mark = null, basis = null
+      const first = firstMark(parsed)
+      if (first) { mark = first.mark; basis = first.basis; row.closeDate = first.closeDate }
       if (polygonKey && polyTicker) {
         const q = await fetchOptionQuote(polyTicker, polygonKey)
-        if (q.mid > 0) { mark = q.mid; basis = 'quote' }
+        if (mark == null && q.mid > 0) { mark = q.mid; basis = 'quote' }
         try {
           const url = `https://api.polygon.io/v3/snapshot/options/${parsed.ticker}/${polyTicker}`
           const snap = (await axios.get(url, { params: { apiKey: polygonKey }, timeout: 6000 })).data?.results
