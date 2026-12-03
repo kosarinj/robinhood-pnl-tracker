@@ -3292,6 +3292,26 @@ app.get('/api/options-pnl/ytd', requireAuth, async (req, res) => {
       const quoteCloses = indexQuoteCloses(databaseService.getOptionQuoteClosesSince(
         new Date(Date.parse(`${todayET}T00:00:00Z`) - CLOSE_MAX_AGE_DAYS * dayMs).toISOString().slice(0, 10)), todayET)
       const legKey = (parsed) => optionKey(parsed.ticker, `${parsed.year}-${parsed.month}-${parsed.day}`, parsed.strike, parsed.type)
+      /**
+       * Where every leg's Day P&L starts: the last trading day's saved closing
+       * book, chosen exactly as the as-of view chooses it (pickCloseBook: the
+       * later date, IBKR on a tie). Day P&L is then the change in Net + Open
+       * since that close, and the two can't disagree on a ticker not traded
+       * today.
+       *
+       * Before this the day started from Polygon's previous_close -- the last
+       * TRADE -- while as-of priced the same leg at its closing bid/ask. On a
+       * thin LEAP those sit well apart: HOOD read -500 on the day against a
+       * Net + Open that had moved -676 since the 12/2 as-of figure.
+       */
+      const prevSaved = (parsed) => {
+        if (!parsed) return null
+        const k = legKey(parsed)
+        const i = ibkrPrev(parsed)
+        const book = pickCloseBook(i > 0 ? { mid: i, markDate: priorIbkr.date } : null,
+          quoteCloses.prior[k]?.mid > 0 ? quoteCloses.prior[k] : null)
+        return book?.mid > 0 ? book.mid : null
+      }
       const ibkrCloseBook = (parsed) => {
         if (!parsed) return null
         const k = legKey(parsed)
@@ -3701,7 +3721,12 @@ app.get('/api/options-pnl/ytd', requireAuth, async (req, res) => {
           // point of storing the closes.
           const ibkrPrevMark = ibkrMark != null ? ibkrPrev(parsed) : null
           const earlyPrev = early ? closePrev(parsed, early.book) : null
-          if (early && earlyPrev > 0) {
+          // A modelled mark is only comparable with the same model run on
+          // yesterday's stock, so it keeps the model pair below.
+          const savedPrev = markBasis !== 'model' && markBasis !== 'intrinsic' ? prevSaved(parsed) : null
+          if (savedPrev > 0) {
+            dayOptPerShare = savedPrev - currentOptionPrice
+          } else if (early && earlyPrev > 0) {
             dayOptPerShare = earlyPrev - currentOptionPrice
           } else if (ibkrMark != null && ibkrPrevMark != null) {
             dayOptPerShare = ibkrPrevMark - ibkrMark
@@ -3743,13 +3768,13 @@ app.get('/api/options-pnl/ytd', requireAuth, async (req, res) => {
             openDailyByTicker[ticker] = (openDailyByTicker[ticker] || 0) + dollars
             const bs = dayBasisByTicker[ticker] || (dayBasisByTicker[ticker] = { market: 0, model: 0 })
             let legBasis
-            if (early && earlyPrev > 0) { bs.market += 1; legBasis = 'market' }
+            if (savedPrev > 0 || (early && earlyPrev > 0)) { bs.market += 1; legBasis = 'market' }
             else if ((optFresh[entry.symbol] > 0 || optToday[entry.symbol] > 0) && prevMkt > 0) { bs.market += 1; legBasis = 'market' }
             else if (openPrevUnderlying[ticker] > 0 && stockByTicker[ticker] > 0) { bs.model += 1; legBasis = 'model' }
             else { bs.market += 1; legBasis = 'market' }     // two daily prints
             recordDayLeg(ticker, {
               symbol: entry.symbol, ...legIdent(parsed), contracts: effContracts, side: 'short',
-              prevMark: early && earlyPrev > 0 ? earlyPrev : prevMkt > 0 ? prevMkt : null, nowMark: currentOptionPrice,
+              prevMark: savedPrev > 0 ? savedPrev : early && earlyPrev > 0 ? earlyPrev : prevMkt > 0 ? prevMkt : null, nowMark: currentOptionPrice,
               perShare: dayOptPerShare, dollars, basis: legBasis,
               // daySplit charges only the part held overnight the overnight move
               // and prices the rest from its entry price, so dollars can differ
@@ -3886,11 +3911,15 @@ app.get('/api/options-pnl/ytd', requireAuth, async (req, res) => {
         // against yesterday's IBKR mid where we stored one, and only falls back
         // to the Polygon close when we don't — in which case today's Polygon
         // figure is used for both ends, so the pair still matches.
+        // First choice: yesterday's saved closing book against the mark Net +
+        // Open is using now (see prevSaved).
+        const savedPrevShort = prevSaved(leg.parsed)
         const prevIbkr = ibkrLegMark != null ? ibkrPrev(leg.parsed) : null
-        const nowForDay = (ibkrLegMark != null && prevIbkr == null)
-          ? (optFresh[leg.symbol] ?? optClose[leg.symbol] ?? nowMark)
-          : nowMark
-        const prevMark = prevIbkr ?? (early ? closePrev(leg.parsed, early.book) : null) ?? optPrevClose[leg.symbol]
+        const nowForDay = savedPrevShort > 0 ? nowMark
+          : (ibkrLegMark != null && prevIbkr == null)
+            ? (optFresh[leg.symbol] ?? optClose[leg.symbol] ?? nowMark)
+            : nowMark
+        const prevMark = savedPrevShort ?? prevIbkr ?? (early ? closePrev(leg.parsed, early.book) : null) ?? optPrevClose[leg.symbol]
         if (prevMark > 0) {
           // Short: the position gains as the mark falls.
           const perShare = prevMark - nowForDay
@@ -4017,7 +4046,13 @@ app.get('/api/options-pnl/ytd', requireAuth, async (req, res) => {
         // rather than wash out.
         const prevIbkrLong = ibkrLongMark != null ? ibkrPrev(leg.parsed) : null
         const prevEarlyLong = earlyLong ? closePrev(leg.parsed, earlyLong.book) : null
-        if (earlyLong && prevEarlyLong > 0) {
+        // First choice, as for the short legs: yesterday's saved closing book
+        // against the mark Open P&L is using now (see prevSaved).
+        const savedPrevLong = nowMark > 0 ? prevSaved(leg.parsed) : null
+        if (savedPrevLong > 0) {
+          dayLongPerShare = nowMark - savedPrevLong
+          basis = 'market'
+        } else if (earlyLong && prevEarlyLong > 0) {
           dayLongPerShare = nowMark - prevEarlyLong
           basis = 'market'
         } else if (ibkrLongMark != null && prevIbkrLong != null) {
@@ -4049,7 +4084,7 @@ app.get('/api/options-pnl/ytd', requireAuth, async (req, res) => {
           bs[basis] += 1
           recordDayLeg(ticker, {
             symbol: leg.symbol, ...legIdent(leg.parsed), contracts: leg.contracts, side: 'long',
-            prevMark: prevMark > 0 ? prevMark : null, nowMark,
+            prevMark: savedPrevLong > 0 ? savedPrevLong : prevMark > 0 ? prevMark : null, nowMark,
             perShare: dayLongPerShare, dollars, basis,
             partial: Math.abs(dollars - dayLongPerShare * leg.contracts * 100) > 0.01,
           })
