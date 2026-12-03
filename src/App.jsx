@@ -38,6 +38,7 @@ import OpenInterestPanel from './components/OpenInterestPanel'
 import OrderFlowPanel from './components/OrderFlowPanel'
 import VolScanner from './components/VolScanner'
 import TaxCenter from './components/TaxCenter'
+import RetirementView from './components/RetirementView'
 import AvgCostCalculator from './components/AvgCostCalculator'
 import { parseTrades, parseDeposits } from './utils/csvParser'
 import { calculatePnL } from './utils/pnlCalculator'
@@ -1335,6 +1336,7 @@ function AuthenticatedApp({ user }) {
           ['positions', 'Positions'],
           ['analytics', 'Analytics'],
           ['tax', 'Tax'],
+          ['retirement', 'Retirement'],
           ['research', 'Research'],
           ['orderbook', 'Order Book'],
         ].map(([key, label]) => {
@@ -2644,6 +2646,8 @@ function AuthenticatedApp({ user }) {
           accountName={user.username}
         />
       )}
+
+      {activeMainTab === 'retirement' && <RetirementView />}
 
       {/* Research tab */}
       {/* Research leans on charts as much as Analytics does, so the same

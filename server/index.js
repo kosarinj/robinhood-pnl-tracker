@@ -23,6 +23,7 @@ import { parseOptionDescription, toPolygonTicker, calcPremiumLeft, toYahooOption
 import { calculateRSI, calculateEMA, calculateStochastic } from './services/technicalAnalysis.js'
 import { RISK_FREE_RATE, bsCall, impliedVol, impliedVolCall, repriceFromClose } from './utils/blackScholes.js'
 import { captureDue, etClock, bookIsCurrent, parseNasdaqBook, quotesForLegs, indexQuoteCloses, pickCloseBook } from './utils/optionCloses.js'
+import { parseRetirementStatement, proxyFor } from './utils/retirementStatement.js'
 import { optionsRange } from './utils/optionsRange.js'
 import { indexQuote } from './utils/indexQuote.js'
 import { emptyLongPuts, bookLongPut } from './utils/longPuts.js'
@@ -10188,6 +10189,81 @@ app.get('/api/recent-buys', requireAuth, async (req, res) => {
  * the Options YTD panel's "Price N ago" column. Older dates come from the DB
  * cache, so after the first look this is cheap.
  */
+/**
+ * 401k statements. The browser extracts the PDF's text (pdf.js) and posts it;
+ * the PDF itself is never uploaded or stored, only the parsed numbers.
+ */
+app.post('/api/retirement/statement', requireAuth, (req, res) => {
+  try {
+    const parsed = parseRetirementStatement(req.body?.text)
+    databaseService.saveRetirementStatement(req.user.userId, parsed)
+    res.json({ success: true, plan: parsed.plan, periodEnd: parsed.periodEnd,
+      funds: parsed.holdings.length, ending: parsed.summary.ending })
+  } catch (e) {
+    res.status(400).json({ success: false, error: e.message })
+  }
+})
+
+/**
+ * The latest statement per plan, with an estimate of where each fund stands
+ * now. Plan funds have no public price between statements, so each moves with
+ * a stand-in ETF (proxyFor) from the statement date to now. `track` is the
+ * honesty check: the fund's own price change over the statement period next
+ * to its stand-in's over the same dates.
+ */
+const retirementCloseCache = new Map()
+app.get('/api/retirement', requireAuth, async (req, res) => {
+  try {
+    const statements = databaseService.getLatestRetirementStatements(req.user.userId)
+    const dayBefore = (d) => new Date(Date.parse(`${d}T12:00:00Z`) - 864e5).toISOString().slice(0, 10)
+    const syms = [...new Set(statements.flatMap(s => s.holdings.map(h => proxyFor(h.name)).filter(Boolean)))]
+    const daily = syms.length ? await priceService.fetchDailyChange(syms) : {}
+    // One at a time: a dozen of these at once got some dropped by Yahoo, which
+    // left a fund with no estimate. A past close never changes, so each is
+    // looked up once per server run (today's is not cached: it isn't final).
+    const closes = {}
+    const wanted = [...new Set(statements.flatMap(s => syms.flatMap(sym =>
+      [s.periodEnd, dayBefore(s.periodStart)].map(d => `${sym}|${d}`))))]
+    for (const key of wanted) {
+      if (!retirementCloseCache.has(key)) {
+        const [sym, d] = key.split('|')
+        try {
+          const px = await priceService.getPriceForDate(sym, d)
+          if (px > 0) { closes[key] = px; if (d < etClock().date) retirementCloseCache.set(key, px) }
+        } catch { /* no close: no estimate */ }
+      }
+      if (retirementCloseCache.has(key)) closes[key] = retirementCloseCache.get(key)
+    }
+    const out = statements.map(s => {
+      let estTotal = 0, estDay = 0, estimated = 0
+      const holdings = s.holdings.map(h => {
+        const proxy = proxyFor(h.name)
+        const q = proxy ? daily[proxy] : null
+        const atEnd = proxy ? closes[`${proxy}|${s.periodEnd}`] : null
+        const atStart = proxy ? closes[`${proxy}|${dayBefore(s.periodStart)}`] : null
+        let estValue = h.value, dayChange = 0
+        if (proxy && q?.current > 0 && atEnd > 0 && h.value > 0) {
+          estValue = h.value * q.current / atEnd
+          dayChange = q.prevClose > 0 ? estValue * (1 - q.prevClose / q.current) : 0
+          estimated++
+        }
+        estTotal += estValue; estDay += dayChange
+        return {
+          ...h, proxy, estValue: Math.round(estValue * 100) / 100, estDay: Math.round(dayChange * 100) / 100,
+          estDayPct: proxy && q ? q.pct : 0, sinceStatementPct: atEnd > 0 && q?.current > 0 ? (q.current / atEnd - 1) * 100 : null,
+          track: h.priceStart > 0 && h.price > 0 && atStart > 0 && atEnd > 0
+            ? { fund: (h.price / h.priceStart - 1) * 100, proxy: (atEnd / atStart - 1) * 100 } : null,
+        }
+      })
+      return { ...s, holdings, estTotal: Math.round(estTotal * 100) / 100, estDay: Math.round(estDay * 100) / 100, estimated }
+    })
+    res.json({ success: true, statements: out })
+  } catch (e) {
+    console.error('retirement:', e)
+    res.status(500).json({ success: false, error: e.message })
+  }
+})
+
 app.get('/api/prices-on-date', requireAuth, async (req, res) => {
   try {
     const date = /^\d{4}-\d{2}-\d{2}$/.test(req.query.date || '') ? req.query.date : null

@@ -1090,6 +1090,25 @@ try {
   console.error('Migration error (option_quote_closes):', error)
 }
 
+// 401k / retirement statements, one row per plan per statement end date. The
+// parsed statement is kept whole as JSON: it is read back as a unit and never
+// queried by field. Re-uploading the same statement replaces it.
+try {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS retirement_statements (
+      user_id INTEGER NOT NULL,
+      plan TEXT NOT NULL,
+      period_end TEXT NOT NULL,
+      period_start TEXT,
+      data TEXT NOT NULL,
+      uploaded_at INTEGER NOT NULL,
+      PRIMARY KEY (user_id, plan, period_end)
+    )
+  `)
+} catch (error) {
+  console.error('Migration error (retirement_statements):', error)
+}
+
 // Daily IBKR option closes — the matched baseline for Day P&L. Without one,
 // today's live mark is differenced against yesterday's Polygon close and the
 // gap between the two sources reads as movement.
@@ -3735,6 +3754,25 @@ export class DatabaseService {
 
   getOptionQuoteCloses(markDate) {
     return db.prepare('SELECT * FROM option_quote_closes WHERE mark_date = ?').all(markDate)
+  }
+
+  saveRetirementStatement(userId, parsed) {
+    db.prepare(`
+      INSERT INTO retirement_statements (user_id, plan, period_end, period_start, data, uploaded_at)
+      VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT(user_id, plan, period_end) DO UPDATE SET
+        period_start = excluded.period_start, data = excluded.data, uploaded_at = excluded.uploaded_at
+    `).run(userId, parsed.plan || 'Retirement plan', parsed.periodEnd, parsed.periodStart, JSON.stringify(parsed), Date.now())
+  }
+
+  /** Newest statement per plan. */
+  getLatestRetirementStatements(userId) {
+    return db.prepare(`
+      SELECT r.* FROM retirement_statements r
+      WHERE r.user_id = ? AND r.period_end = (
+        SELECT MAX(period_end) FROM retirement_statements x WHERE x.user_id = r.user_id AND x.plan = r.plan)
+      ORDER BY r.plan
+    `).all(userId).map(r => ({ ...JSON.parse(r.data), plan: r.plan, uploadedAt: r.uploaded_at }))
   }
 
   getRowCountsForUser(userId = 1) {
