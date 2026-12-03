@@ -766,6 +766,64 @@ export default function TaxCenter({ trades = [], dividendsAndInterest = [], pnlD
             </div>
           </div>
 
+          {/* One ticker's effect on the year's tax */}
+          <div style={box}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+              <h2 style={{ ...sectionTitle, marginBottom: 0 }}>🔎 Ticker Tax Impact</h2>
+              <input
+                value={taxTicker}
+                onChange={(e) => setTaxTicker(e.target.value.replace(/[^A-Za-z.]/g, '').slice(0, 8))}
+                placeholder="Ticker, e.g. HOOD"
+                style={{ padding: '6px 10px', borderRadius: '6px', border: `1px solid ${border}`, background: surface, color: text, fontSize: '13px', width: '150px', textTransform: 'uppercase' }}
+              />
+              {tickerQ && <button onClick={() => setTaxTicker('')} style={{ padding: '5px 10px', borderRadius: '6px', border: `1px solid ${border}`, background: surface, color: textMid, fontSize: '12px', cursor: 'pointer' }}>Clear</button>}
+              {tickerQ && <span style={{ fontSize: '11.5px', color: textMid }}>The tables below are filtered to {tickerQ}.</span>}
+            </div>
+            {tickerImpact && !tickerImpact.known && (
+              <div style={{ fontSize: '13px', color: textMid, marginTop: '10px' }}>No {activeYear} sales and no open positions in {tickerQ}.</div>
+            )}
+            {tickerImpact && tickerImpact.known && (
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '28px', marginTop: '12px', alignItems: 'flex-start' }}>
+                <div>
+                  <div style={label}>Realized in {activeYear}</div>
+                  <div style={{ fontSize: '18px', fontWeight: 700, color: gain(tickerImpact.realized) }}>{fmt(tickerImpact.realized)}</div>
+                  <div style={{ fontSize: '11px', color: textMid }}>
+                    ST {fmt(tickerImpact.st)} · LT {fmt(tickerImpact.lt)} · {tickerImpact.lines} sale{tickerImpact.lines === 1 ? '' : 's'}
+                    {tickerImpact.optionLines ? ` (${tickerImpact.optionLines} option)` : ''}{tickerImpact.washes ? ` · ${tickerImpact.washes} wash sale${tickerImpact.washes === 1 ? '' : 's'}` : ''}
+                  </div>
+                </div>
+                <div>
+                  <div style={label}>Its effect on your tax</div>
+                  <div style={{ fontSize: '18px', fontWeight: 700, color: tickerImpact.taxFromRealized > 0 ? '#ef4444' : tickerImpact.taxFromRealized < 0 ? '#22c55e' : textMid }}>
+                    {tickerImpact.taxFromRealized > 0 ? '+' : ''}{fmt(tickerImpact.taxFromRealized)}
+                  </div>
+                  <div style={{ fontSize: '11px', color: textMid }}>
+                    {tickerImpact.taxFromRealized > 0 ? 'more' : tickerImpact.taxFromRealized < 0 ? 'less' : 'no change in'} estimated {activeYear} tax than without {tickerQ}'s sales
+                  </div>
+                </div>
+                <div>
+                  <div style={label}>Still open</div>
+                  <div style={{ fontSize: '18px', fontWeight: 700, color: gain(tickerImpact.open) }}>{fmt(tickerImpact.open)}</div>
+                  <div style={{ fontSize: '11px', color: textMid }}>
+                    {tickerImpact.stock ? `${tickerImpact.stock.quantity.toLocaleString()} shares ${fmt(tickerImpact.stock.unrealized || 0)}` : 'no shares'}
+                    {' · '}{tickerImpact.opts.length} option position{tickerImpact.opts.length === 1 ? '' : 's'} {fmt(round2(tickerImpact.opts.reduce((s, op) => s + (op.unrealizedPnl || 0), 0)))}
+                  </div>
+                </div>
+                {(tickerImpact.stock || tickerImpact.opts.length > 0) && (
+                  <div>
+                    <div style={label}>If you closed it all today</div>
+                    <div style={{ fontSize: '18px', fontWeight: 700, color: tickerImpact.taxIfClosed > 0 ? '#ef4444' : tickerImpact.taxIfClosed < 0 ? '#22c55e' : textMid }}>
+                      {tickerImpact.taxIfClosed > 0 ? '+' : ''}{fmt(tickerImpact.taxIfClosed)} tax
+                    </div>
+                    <button onClick={selectTickerInWhatIf} style={{ marginTop: '4px', padding: '4px 10px', borderRadius: '6px', border: 'none', background: '#667eea', color: '#fff', fontSize: '11.5px', fontWeight: 600, cursor: 'pointer' }}>
+                      Tick all {tickerQ} below
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
           {/* Where the realized total actually came from */}
           {!fromPositions && (() => {
             // A single short-term number cannot be sanity-checked. Per ticker it
@@ -1088,64 +1146,6 @@ export default function TaxCenter({ trades = [], dividendsAndInterest = [], pnlD
               </div>
             </div>
           )}
-
-          {/* One ticker's effect on the year's tax */}
-          <div style={box}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-              <h2 style={{ ...sectionTitle, marginBottom: 0 }}>🔎 Ticker Tax Impact</h2>
-              <input
-                value={taxTicker}
-                onChange={(e) => setTaxTicker(e.target.value.replace(/[^A-Za-z.]/g, '').slice(0, 8))}
-                placeholder="Ticker, e.g. HOOD"
-                style={{ padding: '6px 10px', borderRadius: '6px', border: `1px solid ${border}`, background: surface, color: text, fontSize: '13px', width: '150px', textTransform: 'uppercase' }}
-              />
-              {tickerQ && <button onClick={() => setTaxTicker('')} style={{ padding: '5px 10px', borderRadius: '6px', border: `1px solid ${border}`, background: surface, color: textMid, fontSize: '12px', cursor: 'pointer' }}>Clear</button>}
-              {tickerQ && <span style={{ fontSize: '11.5px', color: textMid }}>The tables below are filtered to {tickerQ}.</span>}
-            </div>
-            {tickerImpact && !tickerImpact.known && (
-              <div style={{ fontSize: '13px', color: textMid, marginTop: '10px' }}>No {activeYear} sales and no open positions in {tickerQ}.</div>
-            )}
-            {tickerImpact && tickerImpact.known && (
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '28px', marginTop: '12px', alignItems: 'flex-start' }}>
-                <div>
-                  <div style={label}>Realized in {activeYear}</div>
-                  <div style={{ fontSize: '18px', fontWeight: 700, color: gain(tickerImpact.realized) }}>{fmt(tickerImpact.realized)}</div>
-                  <div style={{ fontSize: '11px', color: textMid }}>
-                    ST {fmt(tickerImpact.st)} · LT {fmt(tickerImpact.lt)} · {tickerImpact.lines} sale{tickerImpact.lines === 1 ? '' : 's'}
-                    {tickerImpact.optionLines ? ` (${tickerImpact.optionLines} option)` : ''}{tickerImpact.washes ? ` · ${tickerImpact.washes} wash sale${tickerImpact.washes === 1 ? '' : 's'}` : ''}
-                  </div>
-                </div>
-                <div>
-                  <div style={label}>Its effect on your tax</div>
-                  <div style={{ fontSize: '18px', fontWeight: 700, color: tickerImpact.taxFromRealized > 0 ? '#ef4444' : tickerImpact.taxFromRealized < 0 ? '#22c55e' : textMid }}>
-                    {tickerImpact.taxFromRealized > 0 ? '+' : ''}{fmt(tickerImpact.taxFromRealized)}
-                  </div>
-                  <div style={{ fontSize: '11px', color: textMid }}>
-                    {tickerImpact.taxFromRealized > 0 ? 'more' : tickerImpact.taxFromRealized < 0 ? 'less' : 'no change in'} estimated {activeYear} tax than without {tickerQ}'s sales
-                  </div>
-                </div>
-                <div>
-                  <div style={label}>Still open</div>
-                  <div style={{ fontSize: '18px', fontWeight: 700, color: gain(tickerImpact.open) }}>{fmt(tickerImpact.open)}</div>
-                  <div style={{ fontSize: '11px', color: textMid }}>
-                    {tickerImpact.stock ? `${tickerImpact.stock.quantity.toLocaleString()} shares ${fmt(tickerImpact.stock.unrealized || 0)}` : 'no shares'}
-                    {' · '}{tickerImpact.opts.length} option position{tickerImpact.opts.length === 1 ? '' : 's'} {fmt(round2(tickerImpact.opts.reduce((s, op) => s + (op.unrealizedPnl || 0), 0)))}
-                  </div>
-                </div>
-                {(tickerImpact.stock || tickerImpact.opts.length > 0) && (
-                  <div>
-                    <div style={label}>If you closed it all today</div>
-                    <div style={{ fontSize: '18px', fontWeight: 700, color: tickerImpact.taxIfClosed > 0 ? '#ef4444' : tickerImpact.taxIfClosed < 0 ? '#22c55e' : textMid }}>
-                      {tickerImpact.taxIfClosed > 0 ? '+' : ''}{fmt(tickerImpact.taxIfClosed)} tax
-                    </div>
-                    <button onClick={selectTickerInWhatIf} style={{ marginTop: '4px', padding: '4px 10px', borderRadius: '6px', border: 'none', background: '#667eea', color: '#fff', fontSize: '11.5px', fontWeight: 600, cursor: 'pointer' }}>
-                      Tick all {tickerQ} below
-                    </button>
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
 
           {/* Cost basis of open positions + sell-simulation what-if */}
           <div style={box}>
