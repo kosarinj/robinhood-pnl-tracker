@@ -179,16 +179,31 @@ export default function TaxCenter({ trades = [], dividendsAndInterest = [], pnlD
     .sort((a, b) => a.daysToLongTerm - b.daysToLongTerm)
 
   // ---- What-if: simulate selling selected open positions and see the tax delta ----
-  const [selectedSells, setSelectedSells] = useState(() => new Set())
+  // symbol -> how many shares to sell. Ticking a row fills in the whole
+  // position; the number can then be cut to sell only part of it.
+  const [sellQty, setSellQty] = useState({})
   const sellable = openWithMarket.filter((o) => o.unrealized != null)
-  const toggleSell = (symbol) => {
-    setSelectedSells((prev) => {
-      const next = new Set(prev)
-      if (next.has(symbol)) next.delete(symbol)
-      else next.add(symbol)
+  const toggleSell = (o) => {
+    setSellQty((prev) => {
+      const next = { ...prev }
+      if (next[o.symbol] != null) delete next[o.symbol]
+      else next[o.symbol] = o.quantity
       return next
     })
   }
+  // A typed amount, kept inside 0..what is held. Blank or 0 leaves the row
+  // ticked but selling nothing, rather than unticking it mid-edit.
+  const clampQty = (v, max) => {
+    const n = parseFloat(v)
+    return Number.isFinite(n) ? Math.min(Math.max(n, 0), max) : 0
+  }
+
+  // ---- Ticker search: one name's effect on the year's tax ----
+  const [taxTicker, setTaxTicker] = useState('')
+  const tickerQ = taxTicker.trim().toUpperCase()
+  // "HOOD 12/4/2026 Put $70.00" -> HOOD; a stock's symbol is already the ticker.
+  const underlyingOf = (symbol) => String(symbol || '').trim().split(/\s+/)[0].toUpperCase()
+  const matchesTicker = (symbol) => !tickerQ || underlyingOf(symbol) === tickerQ
 
   // Open OPTION positions (calls/puts, long/short) with mark-to-market P&L. Closing
   // one today realizes its unrealizedPnl as a SHORT-TERM gain/loss — a losing short
@@ -197,7 +212,11 @@ export default function TaxCenter({ trades = [], dividendsAndInterest = [], pnlD
   const [optionPositions, setOptionPositions] = useState([])
   const [optionsLoading, setOptionsLoading] = useState(false)
   const [optionsError, setOptionsError] = useState(null)
-  const [selectedOptions, setSelectedOptions] = useState(() => new Set())
+  // symbol -> contracts to close; same shape as sellQty.
+  const [optQty, setOptQty] = useState({})
+  // Short calls only by default: they are the contracts worth closing for tax
+  // (a losing one bought back realizes a loss). Everything else is one click away.
+  const [showAllOptions, setShowAllOptions] = useState(false)
   useEffect(() => {
     if (!computed) { setOptionPositions([]); return }
     let alive = true
@@ -210,33 +229,41 @@ export default function TaxCenter({ trades = [], dividendsAndInterest = [], pnlD
       .finally(() => { if (alive) setOptionsLoading(false) })
     return () => { alive = false }
   }, [computed, broker])
-  const sellableOptions = optionPositions.filter((op) => op.unrealizedPnl != null)
-  const toggleOption = (symbol) => {
-    setSelectedOptions((prev) => {
-      const next = new Set(prev)
-      if (next.has(symbol)) next.delete(symbol)
-      else next.add(symbol)
+  const isShortCall = (op) => !op.isLong && op.optionType === 'call'
+  const shownOptions = optionPositions.filter((op) => (showAllOptions || isShortCall(op)) && matchesTicker(op.ticker || op.symbol))
+  const toggleOption = (op) => {
+    setOptQty((prev) => {
+      const next = { ...prev }
+      if (next[op.symbol] != null) delete next[op.symbol]
+      else next[op.symbol] = op.openContracts
       return next
     })
   }
-  const clearWhatIf = () => { setSelectedSells(new Set()); setSelectedOptions(new Set()) }
+  const clearWhatIf = () => { setSellQty({}); setOptQty({}) }
 
   const whatIf = useMemo(() => {
-    if (!summary || !tax || (selectedSells.size === 0 && selectedOptions.size === 0)) return null
+    if (!summary || !tax || (Object.keys(sellQty).length === 0 && Object.keys(optQty).length === 0)) return null
     let addShort = 0
     let addLong = 0
     const pickedStocks = []
     for (const o of openWithMarket) {
-      if (!selectedSells.has(o.symbol) || o.unrealized == null) continue
-      if (o.wouldBeLong) addLong += o.unrealized
-      else addShort += o.unrealized
-      pickedStocks.push(o)
+      const q = sellQty[o.symbol]
+      if (q == null || !(q > 0) || o.unrealized == null || !(o.quantity > 0)) continue
+      // Part of a position realizes its share of the gain at the average cost.
+      // A broker selling FIFO would take the oldest lots first, whose gain and
+      // term can differ -- noted under the table.
+      const part = o.unrealized * Math.min(q, o.quantity) / o.quantity
+      if (o.wouldBeLong) addLong += part
+      else addShort += part
+      pickedStocks.push({ ...o, sellQty: q, realizes: part })
     }
     const pickedOptions = []
     for (const op of optionPositions) {
-      if (!selectedOptions.has(op.symbol) || op.unrealizedPnl == null) continue
-      addShort += op.unrealizedPnl // closing an option realizes short-term gain/loss
-      pickedOptions.push(op)
+      const n = optQty[op.symbol]
+      if (n == null || !(n > 0) || op.unrealizedPnl == null || !(op.openContracts > 0)) continue
+      const part = op.unrealizedPnl * Math.min(n, op.openContracts) / op.openContracts
+      addShort += part // closing an option realizes short-term gain/loss
+      pickedOptions.push({ ...op, closeQty: n, realizes: part })
     }
     if (pickedStocks.length === 0 && pickedOptions.length === 0) return null
     const simTax = estimateTax({
@@ -260,7 +287,43 @@ export default function TaxCenter({ trades = [], dividendsAndInterest = [], pnlD
       deltaTax: round2(simTax.estimatedTax - tax.estimatedTax),
       deltaBalance: round2(simTax.balance - tax.balance)
     }
-  }, [summary, tax, openWithMarket, selectedSells, optionPositions, selectedOptions, plan, totalWithholding])
+  }, [summary, tax, openWithMarket, sellQty, optionPositions, optQty, plan, totalWithholding])
+
+  // What the searched ticker has done to this year's tax, and what closing
+  // what's left of it would do. The realized part is measured by taking that
+  // name's gains OUT of the year and re-running the estimate, so brackets and
+  // loss netting are counted rather than applying a flat rate.
+  const tickerImpact = useMemo(() => {
+    if (!tickerQ || !summary || !tax) return null
+    const rows = (summary.allRealized || []).filter((r) => underlyingOf(r.symbol) === tickerQ)
+    const st = round2(rows.filter((r) => r.term === 'short').reduce((s, r) => s + (r.gain || 0), 0))
+    const lt = round2(rows.filter((r) => r.term === 'long').reduce((s, r) => s + (r.gain || 0), 0))
+    const rate = { ordinaryRate: parseFloat(plan.ordinaryRate) || 0, longTermRate: parseFloat(plan.longTermRate) || 0,
+      dividendsQualified: plan.dividendsQualified, withholding: totalWithholding,
+      dividends: summary.dividends, interest: summary.interest }
+    const without = estimateTax({ ...rate, shortTermGain: summary.shortTermGain - st, longTermGain: summary.longTermGain - lt })
+    const stock = openWithMarket.find((o) => o.symbol === tickerQ) || null
+    const opts = optionPositions.filter((op) => underlyingOf(op.ticker || op.symbol) === tickerQ)
+    const openSt = (stock && !stock.wouldBeLong ? stock.unrealized || 0 : 0) + opts.reduce((s, op) => s + (op.unrealizedPnl || 0), 0)
+    const openLt = stock && stock.wouldBeLong ? stock.unrealized || 0 : 0
+    const ifClosed = estimateTax({ ...rate, shortTermGain: summary.shortTermGain + openSt, longTermGain: summary.longTermGain + openLt })
+    return {
+      lines: rows.length, optionLines: rows.filter((r) => r.type === 'option').length, washes: rows.filter((r) => r.washSale).length,
+      st, lt, realized: round2(st + lt), taxFromRealized: round2(tax.estimatedTax - without.estimatedTax),
+      stock, opts, openSt: round2(openSt), openLt: round2(openLt), open: round2(openSt + openLt),
+      taxIfClosed: round2(ifClosed.estimatedTax - tax.estimatedTax),
+      known: !!(stock || opts.length || rows.length),
+    }
+  }, [tickerQ, summary, tax, plan, totalWithholding, openWithMarket, optionPositions])
+
+  const selectTickerInWhatIf = () => {
+    if (!tickerImpact) return
+    const s = tickerImpact.stock
+    if (s && s.unrealized != null) setSellQty((p) => ({ ...p, [s.symbol]: s.quantity }))
+    const opts = tickerImpact.opts.filter((op) => op.unrealizedPnl != null)
+    if (opts.some((op) => !isShortCall(op))) setShowAllOptions(true)
+    setOptQty((p) => ({ ...p, ...Object.fromEntries(opts.map((op) => [op.symbol, op.openContracts])) }))
+  }
 
   const noData = trades.length === 0 && pnlData.length === 0
 
@@ -551,7 +614,9 @@ export default function TaxCenter({ trades = [], dividendsAndInterest = [], pnlD
   const DETAIL_PAGE = 150
   const [detailLimit, setDetailLimit] = useState(DETAIL_PAGE)
   useEffect(() => { setDetailLimit(DETAIL_PAGE) }, [activeYear, computed])
-  const allRealized = summary?.allRealized || []
+  // Filtered to the searched ticker, when there is one. The footer totals and
+  // the 1099 exports still cover the whole year.
+  const allRealized = (summary?.allRealized || []).filter((r) => matchesTicker(r.symbol))
   const visibleRealized = allRealized.slice(0, detailLimit)
 
   // ---- shared styles ----
@@ -1024,6 +1089,64 @@ export default function TaxCenter({ trades = [], dividendsAndInterest = [], pnlD
             </div>
           )}
 
+          {/* One ticker's effect on the year's tax */}
+          <div style={box}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+              <h2 style={{ ...sectionTitle, marginBottom: 0 }}>🔎 Ticker Tax Impact</h2>
+              <input
+                value={taxTicker}
+                onChange={(e) => setTaxTicker(e.target.value.replace(/[^A-Za-z.]/g, '').slice(0, 8))}
+                placeholder="Ticker, e.g. HOOD"
+                style={{ padding: '6px 10px', borderRadius: '6px', border: `1px solid ${border}`, background: surface, color: text, fontSize: '13px', width: '150px', textTransform: 'uppercase' }}
+              />
+              {tickerQ && <button onClick={() => setTaxTicker('')} style={{ padding: '5px 10px', borderRadius: '6px', border: `1px solid ${border}`, background: surface, color: textMid, fontSize: '12px', cursor: 'pointer' }}>Clear</button>}
+              {tickerQ && <span style={{ fontSize: '11.5px', color: textMid }}>The tables below are filtered to {tickerQ}.</span>}
+            </div>
+            {tickerImpact && !tickerImpact.known && (
+              <div style={{ fontSize: '13px', color: textMid, marginTop: '10px' }}>No {activeYear} sales and no open positions in {tickerQ}.</div>
+            )}
+            {tickerImpact && tickerImpact.known && (
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '28px', marginTop: '12px', alignItems: 'flex-start' }}>
+                <div>
+                  <div style={label}>Realized in {activeYear}</div>
+                  <div style={{ fontSize: '18px', fontWeight: 700, color: gain(tickerImpact.realized) }}>{fmt(tickerImpact.realized)}</div>
+                  <div style={{ fontSize: '11px', color: textMid }}>
+                    ST {fmt(tickerImpact.st)} · LT {fmt(tickerImpact.lt)} · {tickerImpact.lines} sale{tickerImpact.lines === 1 ? '' : 's'}
+                    {tickerImpact.optionLines ? ` (${tickerImpact.optionLines} option)` : ''}{tickerImpact.washes ? ` · ${tickerImpact.washes} wash sale${tickerImpact.washes === 1 ? '' : 's'}` : ''}
+                  </div>
+                </div>
+                <div>
+                  <div style={label}>Its effect on your tax</div>
+                  <div style={{ fontSize: '18px', fontWeight: 700, color: tickerImpact.taxFromRealized > 0 ? '#ef4444' : tickerImpact.taxFromRealized < 0 ? '#22c55e' : textMid }}>
+                    {tickerImpact.taxFromRealized > 0 ? '+' : ''}{fmt(tickerImpact.taxFromRealized)}
+                  </div>
+                  <div style={{ fontSize: '11px', color: textMid }}>
+                    {tickerImpact.taxFromRealized > 0 ? 'more' : tickerImpact.taxFromRealized < 0 ? 'less' : 'no change in'} estimated {activeYear} tax than without {tickerQ}'s sales
+                  </div>
+                </div>
+                <div>
+                  <div style={label}>Still open</div>
+                  <div style={{ fontSize: '18px', fontWeight: 700, color: gain(tickerImpact.open) }}>{fmt(tickerImpact.open)}</div>
+                  <div style={{ fontSize: '11px', color: textMid }}>
+                    {tickerImpact.stock ? `${tickerImpact.stock.quantity.toLocaleString()} shares ${fmt(tickerImpact.stock.unrealized || 0)}` : 'no shares'}
+                    {' · '}{tickerImpact.opts.length} option position{tickerImpact.opts.length === 1 ? '' : 's'} {fmt(round2(tickerImpact.opts.reduce((s, op) => s + (op.unrealizedPnl || 0), 0)))}
+                  </div>
+                </div>
+                {(tickerImpact.stock || tickerImpact.opts.length > 0) && (
+                  <div>
+                    <div style={label}>If you closed it all today</div>
+                    <div style={{ fontSize: '18px', fontWeight: 700, color: tickerImpact.taxIfClosed > 0 ? '#ef4444' : tickerImpact.taxIfClosed < 0 ? '#22c55e' : textMid }}>
+                      {tickerImpact.taxIfClosed > 0 ? '+' : ''}{fmt(tickerImpact.taxIfClosed)} tax
+                    </div>
+                    <button onClick={selectTickerInWhatIf} style={{ marginTop: '4px', padding: '4px 10px', borderRadius: '6px', border: 'none', background: '#667eea', color: '#fff', fontSize: '11.5px', fontWeight: 600, cursor: 'pointer' }}>
+                      Tick all {tickerQ} below
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
           {/* Cost basis of open positions + sell-simulation what-if */}
           <div style={box}>
             <h2 style={sectionTitle}>📦 Cost Basis — Open Positions ({openWithMarket.length})</h2>
@@ -1070,6 +1193,7 @@ export default function TaxCenter({ trades = [], dividendsAndInterest = [], pnlD
                   <thead>
                     <tr>
                       <th style={{ ...th, textAlign: 'center', width: '44px' }} title="Simulate selling this position today">Sell?</th>
+                      <th style={th} title="How many shares to sell. Ticking fills in the whole position; change it to sell part.">Shares to sell</th>
                       <th style={thLeft}>Symbol</th>
                       <th style={th}>Shares</th>
                       <th style={th}>Avg Cost</th>
@@ -1082,8 +1206,8 @@ export default function TaxCenter({ trades = [], dividendsAndInterest = [], pnlD
                     </tr>
                   </thead>
                   <tbody>
-                    {openWithMarket.map((o) => {
-                      const checked = selectedSells.has(o.symbol)
+                    {openWithMarket.filter((o) => matchesTicker(o.symbol)).map((o) => {
+                      const checked = sellQty[o.symbol] != null
                       const canSell = o.unrealized != null
                       return (
                         <tr key={o.symbol} style={checked ? { background: isDark ? '#152033' : '#eff6ff' } : undefined}>
@@ -1092,10 +1216,21 @@ export default function TaxCenter({ trades = [], dividendsAndInterest = [], pnlD
                               type="checkbox"
                               checked={checked}
                               disabled={!canSell}
-                              onChange={() => toggleSell(o.symbol)}
+                              onChange={() => toggleSell(o)}
                               style={{ cursor: canSell ? 'pointer' : 'not-allowed' }}
                               title={canSell ? 'Simulate selling this position today' : 'No current price — cannot simulate'}
                             />
+                          </td>
+                          <td style={td}>
+                            {checked ? (
+                              <input
+                                type="number" min={0} max={o.quantity} step="any"
+                                value={sellQty[o.symbol]}
+                                onChange={(e) => setSellQty((p) => ({ ...p, [o.symbol]: clampQty(e.target.value, o.quantity) }))}
+                                style={{ width: '76px', padding: '3px 6px', borderRadius: '5px', border: `1px solid ${border}`, background: surface, color: text, fontSize: '12.5px', textAlign: 'right' }}
+                                title={`Up to ${o.quantity.toLocaleString()} shares`}
+                              />
+                            ) : <span style={{ color: textMid }}>—</span>}
                           </td>
                           <td style={tdLeft}>{o.symbol}</td>
                           <td style={td}>{o.quantity.toLocaleString()}</td>
@@ -1123,29 +1258,40 @@ export default function TaxCenter({ trades = [], dividendsAndInterest = [], pnlD
             )}
             {sellable.length > 0 && (
               <div style={{ fontSize: '11px', color: textMid, marginTop: '8px' }}>
-                Simulated sales use each position's <em>earliest</em> lot to decide short- vs long-term, so mixed-age holdings are approximated. Gains are added to your {activeYear} realized totals for the estimate above.
+                Simulated sales use each position's <em>earliest</em> lot to decide short- vs long-term, so mixed-age holdings are approximated.
+                Selling part of a position realizes that share of the gain at your average cost; a broker selling first-in-first-out would take the oldest shares, whose gain can differ.
+                Gains are added to your {activeYear} realized totals for the estimate above.
               </div>
             )}
           </div>
 
           {/* Open OPTIONS — close simulation (short calls, etc.) */}
           <div style={box}>
-            <h2 style={sectionTitle}>⚙️ Open Options — Close Simulation {optionPositions.length > 0 ? `(${optionPositions.length})` : ''}</h2>
-            <div style={{ fontSize: '12px', color: textMid, marginBottom: '10px' }}>
-              Closing an option realizes its mark-to-market P&L as a <strong>short-term</strong> gain/loss. A <strong>losing short call</strong> bought back realizes a loss that offsets your realized gains — tick a contract to fold it into the estimate above.
+            <h2 style={sectionTitle}>⚙️ {showAllOptions ? 'Open Options' : 'Short Calls'} — Close Simulation {shownOptions.length > 0 ? `(${shownOptions.length})` : ''}</h2>
+            <div style={{ fontSize: '12px', color: textMid, marginBottom: '10px', display: 'flex', gap: '12px', flexWrap: 'wrap', alignItems: 'center' }}>
+              <span style={{ flex: 1, minWidth: '260px' }}>
+                Closing an option realizes its mark-to-market P&L as a <strong>short-term</strong> gain/loss. A <strong>losing short call</strong> bought back realizes a loss that offsets your realized gains — tick a contract to fold it into the estimate above, and change the number to close only some.
+              </span>
+              <label style={{ display: 'flex', alignItems: 'center', gap: '5px', cursor: 'pointer', whiteSpace: 'nowrap' }}>
+                <input type="checkbox" checked={showAllOptions} onChange={(e) => setShowAllOptions(e.target.checked)} />
+                Show puts and bought calls too ({optionPositions.filter((op) => !isShortCall(op)).length})
+              </label>
             </div>
             {optionsLoading ? (
               <div style={{ color: textMid, fontSize: '13px', padding: '10px 0' }}>Loading open options…</div>
             ) : optionsError ? (
               <div style={{ color: '#ef4444', fontSize: '13px' }}>{optionsError}</div>
-            ) : optionPositions.length === 0 ? (
-              <div style={{ color: textMid, fontSize: '13px' }}>No open option positions.</div>
+            ) : shownOptions.length === 0 ? (
+              <div style={{ color: textMid, fontSize: '13px' }}>
+                {optionPositions.length === 0 ? 'No open option positions.' : `No open ${showAllOptions ? 'options' : 'short calls'}${tickerQ ? ` in ${tickerQ}` : ''}.`}
+              </div>
             ) : (
               <div style={{ overflowX: 'auto', border: `1px solid ${border}`, borderRadius: '10px' }}>
                 <table style={{ width: '100%', borderCollapse: 'collapse', background: surface }}>
                   <thead>
                     <tr>
                       <th style={{ ...th, textAlign: 'center', width: '44px' }} title="Simulate closing this contract today">Close?</th>
+                      <th style={th} title="How many contracts to close. Ticking fills in all of them; change it to close some.">Contracts to close</th>
                       <th style={thLeft}>Contract</th>
                       <th style={th}>Side</th>
                       <th style={th}>Qty</th>
@@ -1155,10 +1301,10 @@ export default function TaxCenter({ trades = [], dividendsAndInterest = [], pnlD
                     </tr>
                   </thead>
                   <tbody>
-                    {[...optionPositions]
+                    {[...shownOptions]
                       .sort((a, b) => (a.unrealizedPnl ?? 1e12) - (b.unrealizedPnl ?? 1e12))
                       .map((op) => {
-                        const checked = selectedOptions.has(op.symbol)
+                        const checked = optQty[op.symbol] != null
                         const canClose = op.unrealizedPnl != null
                         const typeLabel = op.optionType === 'call' ? 'Call' : 'Put'
                         return (
@@ -1168,10 +1314,21 @@ export default function TaxCenter({ trades = [], dividendsAndInterest = [], pnlD
                                 type="checkbox"
                                 checked={checked}
                                 disabled={!canClose}
-                                onChange={() => toggleOption(op.symbol)}
+                                onChange={() => toggleOption(op)}
                                 style={{ cursor: canClose ? 'pointer' : 'not-allowed' }}
                                 title={canClose ? 'Simulate closing this contract today' : 'No current mark — cannot simulate'}
                               />
+                            </td>
+                            <td style={td}>
+                              {checked ? (
+                                <input
+                                  type="number" min={0} max={op.openContracts} step={1}
+                                  value={optQty[op.symbol]}
+                                  onChange={(e) => setOptQty((p) => ({ ...p, [op.symbol]: Math.round(clampQty(e.target.value, op.openContracts)) }))}
+                                  style={{ width: '60px', padding: '3px 6px', borderRadius: '5px', border: `1px solid ${border}`, background: surface, color: text, fontSize: '12.5px', textAlign: 'right' }}
+                                  title={`Up to ${op.openContracts} contracts`}
+                                />
+                              ) : <span style={{ color: textMid }}>—</span>}
                             </td>
                             <td style={tdLeft}>{op.ticker} ${op.strike} {typeLabel} {op.expiry ? `${op.expiry.slice(5, 7)}/${op.expiry.slice(8, 10)}/${op.expiry.slice(2, 4)}` : ''}</td>
                             <td style={{ ...td, color: op.isLong ? '#3b82f6' : '#f59e0b', fontWeight: 600 }}>{op.isLong ? 'Long' : 'Short'}</td>
@@ -1194,7 +1351,7 @@ export default function TaxCenter({ trades = [], dividendsAndInterest = [], pnlD
           {/* Realized gains detail */}
           <div style={box}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
-              <h2 style={{ ...sectionTitle, marginBottom: 0 }}>📄 Realized Gains Detail — {activeYear} ({summary.allRealized.length})</h2>
+              <h2 style={{ ...sectionTitle, marginBottom: 0 }}>📄 Realized Gains Detail — {activeYear}{tickerQ ? ` · ${tickerQ}` : ''} ({allRealized.length})</h2>
               {has1099B && (
                 <div style={{ display: 'flex', gap: '8px' }}>
                   <button onClick={printConsolidated1099} style={{ padding: '7px 14px', borderRadius: '6px', border: 'none', background: '#667eea', color: '#fff', fontSize: '13px', fontWeight: 600, cursor: 'pointer' }} title="Open an unofficial Consolidated 1099 (1099-B + DIV + INT) you can save as PDF">
@@ -1252,10 +1409,10 @@ export default function TaxCenter({ trades = [], dividendsAndInterest = [], pnlD
                   </tbody>
                   <tfoot>
                     <tr>
-                      <td style={{ ...tdLeft, fontWeight: 700, background: headerBg }} colSpan={4}>Total</td>
-                      <td style={{ ...td, fontWeight: 700, background: headerBg }}>{fmt(summary.totalProceeds)}</td>
-                      <td style={{ ...td, fontWeight: 700, background: headerBg }}>{fmt(summary.totalCostBasis)}</td>
-                      <td style={{ ...td, fontWeight: 700, color: gain(summary.totalRealizedGain), background: headerBg }}>{fmt(summary.totalRealizedGain)}</td>
+                      <td style={{ ...tdLeft, fontWeight: 700, background: headerBg }} colSpan={4}>{tickerQ ? `${tickerQ} total` : 'Total'}</td>
+                      <td style={{ ...td, fontWeight: 700, background: headerBg }}>{fmt(tickerQ ? round2(allRealized.reduce((a, r) => a + (r.proceeds || 0), 0)) : summary.totalProceeds)}</td>
+                      <td style={{ ...td, fontWeight: 700, background: headerBg }}>{fmt(tickerQ ? round2(allRealized.reduce((a, r) => a + (r.costBasis || 0), 0)) : summary.totalCostBasis)}</td>
+                      <td style={{ ...td, fontWeight: 700, color: gain(tickerQ ? tickerImpact?.realized : summary.totalRealizedGain), background: headerBg }}>{fmt(tickerQ ? round2(allRealized.reduce((a, r) => a + (r.gain || 0), 0)) : summary.totalRealizedGain)}</td>
                       <td style={{ ...td, background: headerBg }}></td>
                     </tr>
                   </tfoot>
