@@ -164,7 +164,10 @@ export default function RetirementView() {
                       <td style={{ ...td, color: tone(h.estDay) }}>
                         {h.proxy ? <>{signed(h.estDay)} <span style={{ fontSize: 11 }}>({pct(h.estDayPct)})</span></> : '—'}
                       </td>
-                      <td style={{ ...td, color: 'var(--textSecondary)' }}>{h.proxy || 'held flat'}</td>
+                      <td style={{ ...td, color: 'var(--textSecondary)' }}
+                        title={h.twin ? 'The public mutual fund run the same way as this plan fund. It prices once a day, after the close, so its move for today shows up in the evening.' : undefined}>
+                        {h.proxy ? <>{h.proxy}{h.twin && <span style={{ fontSize: 10.5 }}> · twin</span>}</> : 'held flat'}
+                      </td>
                       <td style={{ ...td, fontSize: 12, color: 'var(--textSecondary)' }}>
                         {h.track ? <>fund {pct(h.track.fund)} · {h.proxy} {pct(h.track.proxy)}</> : '—'}
                       </td>
@@ -190,8 +193,10 @@ export default function RetirementView() {
               {gone.length > 0 && <div>Sold out of this period: {gone.map(h => `${h.name} (${signed(h.activity.change)} market gain while held)`).join(', ')}.</div>}
               <div>
                 Shares, prices, values and period gains are from the statement. <strong>Est. now</strong> and <strong>Est. today</strong> are
-                estimates: plan funds have no public daily price, so each moves with a similar ETF from the statement date.
-                Stable value is held flat. The real figures come with the next statement you import.
+                estimates: plan funds have no public daily price, so each moves from the statement date with its public
+                {' '}<strong>twin</strong> (the mutual fund run the same way, which prices once a day after the close) or, where there
+                is none, a similar ETF. Both include dividends, as the plan funds do. Stable value is held flat. Import a new
+                statement whenever you like to bring in new contributions and reset to Fidelity's own figures.
               </div>
             </div>
           </div>

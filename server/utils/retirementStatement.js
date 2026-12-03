@@ -163,9 +163,23 @@ export function parseRetirementStatement(text) {
  * shows how closely each stand-in tracked the fund over the statement period.
  * null means no estimate: the fund is held flat at its statement value.
  */
+// Public mutual-fund twins of common plan trusts: same manager and strategy,
+// so they track far closer than a style ETF. Checked on total return over
+// 2026 to 12/02: Jennison trust +2.7% vs PJFZX +2.7% (IWF -4.5%); T. Rowe
+// Equity Income +20.1% vs PRFDX +19.7% (IWD +24.2%); Freedom Index 2035 +5.7%
+// vs FIHFX +5.6% (AOR +5.2%). They price once a day, after the close.
+const TWINS = [
+  [/jennison/, 'PJFZX'],
+  [/(trp|t\.? ?rowe).*equity inc|^trp eq.*inc/, 'PRFDX'],
+  [/(fid|fidelity).*fr(ee)?dm.*(inx|index).*2035/, 'FIHFX'],
+]
+export const isFundTwin = (t) => /^[A-Z]{4}X$/.test(String(t || ''))
+
 export function proxyFor(name) {
   const n = String(name || '').toLowerCase()
   if (/st(a)?bl|stable val|money mk|money market|mmkt|cash/.test(n)) return null
+  const twin = TWINS.find(([re]) => re.test(n))
+  if (twin) return twin[1]
   const year = n.match(/\b20([2-7]\d)\b/)
   if (/fr(ee)?dm|freedom|target|lifepath|retire/.test(n) || year) {
     const y = year ? 2000 + Number(year[1]) : 2035

@@ -23,7 +23,7 @@ import { parseOptionDescription, toPolygonTicker, calcPremiumLeft, toYahooOption
 import { calculateRSI, calculateEMA, calculateStochastic } from './services/technicalAnalysis.js'
 import { RISK_FREE_RATE, bsCall, impliedVol, impliedVolCall, repriceFromClose } from './utils/blackScholes.js'
 import { captureDue, etClock, bookIsCurrent, parseNasdaqBook, quotesForLegs, indexQuoteCloses, pickCloseBook } from './utils/optionCloses.js'
-import { parseRetirementStatement, proxyFor } from './utils/retirementStatement.js'
+import { parseRetirementStatement, proxyFor, isFundTwin } from './utils/retirementStatement.js'
 import { optionsRange } from './utils/optionsRange.js'
 import { indexQuote } from './utils/indexQuote.js'
 import { emptyLongPuts, bookLongPut } from './utils/longPuts.js'
@@ -10240,52 +10240,71 @@ app.post('/api/retirement/statement', requireAuth, (req, res) => {
 })
 
 /**
+ * A stand-in's daily DIVIDEND-ADJUSTED closes, oldest first, with today's bar
+ * (an ETF's live price during the session; a mutual fund's last NAV).
+ *
+ * Adjusted, not raw: plan trusts reinvest their income inside the unit price,
+ * so the comparable series is total return. Raw closes put SPY at +8.3% over
+ * 2026 against the S&P trust's +9.2% -- the dividends -- and a mutual-fund
+ * twin's December capital-gains payout would read as a drop in the fund.
+ * One request per symbol, made one at a time; cached ten minutes.
+ */
+const adjSeriesCache = new Map()
+async function adjSeries(sym) {
+  const hit = adjSeriesCache.get(sym)
+  if (hit && Date.now() - hit.at < 10 * 60e3) return hit.series
+  const r = await axios.get(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sym)}`, {
+    params: { range: '5y', interval: '1d', events: 'div,split' }, timeout: 12000,
+    headers: { 'User-Agent': 'Mozilla/5.0', Accept: 'application/json' },
+  })
+  const res0 = r.data?.chart?.result?.[0]
+  const ts = res0?.timestamp || []
+  const adj = res0?.indicators?.adjclose?.[0]?.adjclose || res0?.indicators?.quote?.[0]?.close || []
+  const series = ts.map((t, i) => ({ d: new Date(t * 1000).toISOString().slice(0, 10), v: adj[i] })).filter(p => p.v > 0)
+  if (series.length) adjSeriesCache.set(sym, { at: Date.now(), series })
+  return series
+}
+const adjAt = (series, day) => { let v = null; for (const p of series) { if (p.d <= day) v = p.v; else break } return v }
+
+/**
  * The latest statement per plan, with an estimate of where each fund stands
  * now. Plan funds have no public price between statements, so each moves with
- * a stand-in ETF (proxyFor) from the statement date to now. `track` is the
- * honesty check: the fund's own price change over the statement period next
- * to its stand-in's over the same dates.
+ * a stand-in (proxyFor: the fund's public mutual-fund twin where one exists,
+ * else a style ETF) from the statement date to now. `track` is the honesty
+ * check: the fund's own price change over the statement period next to its
+ * stand-in's total return over the same dates.
  */
-const retirementCloseCache = new Map()
 app.get('/api/retirement', requireAuth, async (req, res) => {
   try {
     const statements = databaseService.getLatestRetirementStatements(req.user.userId)
     const dayBefore = (d) => new Date(Date.parse(`${d}T12:00:00Z`) - 864e5).toISOString().slice(0, 10)
     const syms = [...new Set(statements.flatMap(s => s.holdings.map(h => proxyFor(h.name)).filter(Boolean)))]
     const daily = syms.length ? await priceService.fetchDailyChange(syms) : {}
-    // One at a time: a dozen of these at once got some dropped by Yahoo, which
-    // left a fund with no estimate. A past close never changes, so each is
-    // looked up once per server run (today's is not cached: it isn't final).
-    const closes = {}
-    const wanted = [...new Set(statements.flatMap(s => syms.flatMap(sym =>
-      [s.periodEnd, dayBefore(s.periodStart)].map(d => `${sym}|${d}`))))]
-    for (const key of wanted) {
-      if (!retirementCloseCache.has(key)) {
-        const [sym, d] = key.split('|')
-        try {
-          const px = await priceService.getPriceForDate(sym, d)
-          if (px > 0) { closes[key] = px; if (d < etClock().date) retirementCloseCache.set(key, px) }
-        } catch { /* no close: no estimate */ }
-      }
-      if (retirementCloseCache.has(key)) closes[key] = retirementCloseCache.get(key)
+    // One at a time: a burst of these got some dropped by Yahoo, which left a
+    // fund with no estimate.
+    const series = {}
+    for (const sym of syms) {
+      try { series[sym] = await adjSeries(sym) } catch { series[sym] = [] }
     }
     const out = statements.map(s => {
       let estTotal = 0, estDay = 0, estimated = 0
       const holdings = s.holdings.map(h => {
         const proxy = proxyFor(h.name)
         const q = proxy ? daily[proxy] : null
-        const atEnd = proxy ? closes[`${proxy}|${s.periodEnd}`] : null
-        const atStart = proxy ? closes[`${proxy}|${dayBefore(s.periodStart)}`] : null
+        const ser = proxy ? series[proxy] || [] : []
+        const atEnd = adjAt(ser, s.periodEnd)
+        const atStart = adjAt(ser, dayBefore(s.periodStart))
+        const now = ser.length ? ser[ser.length - 1].v : null
         let estValue = h.value, dayChange = 0
-        if (proxy && q?.current > 0 && atEnd > 0 && h.value > 0) {
-          estValue = h.value * q.current / atEnd
-          dayChange = q.prevClose > 0 ? estValue * (1 - q.prevClose / q.current) : 0
+        if (proxy && now > 0 && atEnd > 0 && h.value > 0) {
+          estValue = h.value * now / atEnd
+          dayChange = q?.current > 0 && q.prevClose > 0 ? estValue * (1 - q.prevClose / q.current) : 0
           estimated++
         }
         estTotal += estValue; estDay += dayChange
         return {
-          ...h, proxy, estValue: Math.round(estValue * 100) / 100, estDay: Math.round(dayChange * 100) / 100,
-          estDayPct: proxy && q ? q.pct : 0, sinceStatementPct: atEnd > 0 && q?.current > 0 ? (q.current / atEnd - 1) * 100 : null,
+          ...h, proxy, twin: isFundTwin(proxy), estValue: Math.round(estValue * 100) / 100, estDay: Math.round(dayChange * 100) / 100,
+          estDayPct: proxy && q ? q.pct : 0, sinceStatementPct: atEnd > 0 && now > 0 ? (now / atEnd - 1) * 100 : null,
           track: h.priceStart > 0 && h.price > 0 && atStart > 0 && atEnd > 0
             ? { fund: (h.price / h.priceStart - 1) * 100, proxy: (atEnd / atStart - 1) * 100 } : null,
         }
