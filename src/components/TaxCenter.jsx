@@ -30,8 +30,17 @@ const fmtDate = (d) => {
   return dt.toLocaleDateString('en-US', { month: '2-digit', day: '2-digit', year: '2-digit' })
 }
 
-export default function TaxCenter({ trades = [], dividendsAndInterest = [], pnlData = [], currentPrices = {}, accountName = '', broker = 'all' }) {
+export default function TaxCenter({ trades: propTrades = [], dividendsAndInterest: propDivs = [], pnlData = [], currentPrices = {}, accountName = '', broker = 'all' }) {
   const { isDark } = useTheme()
+
+  // The whole stored history, fetched on Calculate. The trades prop is whatever
+  // the page currently holds, which after an import can be one file's rows:
+  // that once put 2026 proceeds at $2,806 and PLTR's realized at 0. The prop
+  // is only the fallback when the server can't be reached.
+  const [history, setHistory] = useState(null)
+  const [historyNote, setHistoryNote] = useState(null)
+  const taxTrades = history?.trades?.length ? history.trades : propTrades
+  const taxDivs = history?.trades?.length ? history.dividendsAndInterest : propDivs
 
   const surface = isDark ? '#1e2130' : '#ffffff'
   const border = isDark ? '#2d3748' : '#e2e8f0'
@@ -41,9 +50,9 @@ export default function TaxCenter({ trades = [], dividendsAndInterest = [], pnlD
   const gain = (n) => (n == null || n === 0 ? textMid : n > 0 ? '#22c55e' : '#ef4444')
 
   const years = useMemo(() => {
-    const y = availableTaxYears(trades, dividendsAndInterest)
+    const y = availableTaxYears(taxTrades, taxDivs)
     return y.length ? y : [new Date().getFullYear()]
-  }, [trades, dividendsAndInterest])
+  }, [taxTrades, taxDivs])
 
   const [year, setYear] = useState(() => years[0])
   // Keep selected year valid when data changes
@@ -67,7 +76,7 @@ export default function TaxCenter({ trades = [], dividendsAndInterest = [], pnlD
     localStorage.setItem(LS_PLAN, JSON.stringify(next))
   }
 
-  const hasTrades = trades.length > 0
+  const hasTrades = taxTrades.length > 0
 
   // The tax figures are computed ON DEMAND (button click), not on tab open, so
   // switching to the Tax tab stays instant even with a huge trade history. The
@@ -75,25 +84,37 @@ export default function TaxCenter({ trades = [], dividendsAndInterest = [], pnlD
   // re-slice it cheaply via summarizeTaxYear.
   const [computed, setComputed] = useState(false)
   const [calculating, setCalculating] = useState(false)
-  const runCalc = () => {
+  const runCalc = async () => {
     setCalculating(true)
+    try {
+      const r = await fetch(`/api/tax/history${broker && broker !== 'all' ? `?broker=${encodeURIComponent(broker)}` : ''}`, { credentials: 'include' })
+      const j = await r.json()
+      if (!j.success) throw new Error(j.error || 'failed')
+      setHistory({ trades: j.trades || [], dividendsAndInterest: j.dividendsAndInterest || [] })
+      setHistoryNote(null)
+    } catch (e) {
+      setHistory(null)
+      setHistoryNote(`Couldn't load your full trade history (${e.message}), so this uses the ${propTrades.length.toLocaleString()} trades already on the page, which may be incomplete.`)
+    }
     // Yield a frame so the "Calculating…" state paints before the synchronous crunch.
     setTimeout(() => {
       setComputed(true)
       setCalculating(false)
     }, 30)
   }
+  // A different broker tab is a different history: fetch again on the next Calculate.
+  useEffect(() => { setHistory(null); setComputed(false) }, [broker])
 
   const base = useMemo(
-    () => (computed && hasTrades ? buildTaxBase(trades, dividendsAndInterest) : null),
-    [computed, hasTrades, trades, dividendsAndInterest]
+    () => (computed && hasTrades ? buildTaxBase(taxTrades, taxDivs) : null),
+    [computed, hasTrades, taxTrades, taxDivs]
   )
   const summary = useMemo(() => {
     if (!computed) return null
     return hasTrades
       ? summarizeTaxYear(base, activeYear)
-      : buildSummaryFromPnl(pnlData, dividendsAndInterest, activeYear)
-  }, [computed, hasTrades, base, pnlData, dividendsAndInterest, activeYear])
+      : buildSummaryFromPnl(pnlData, taxDivs, activeYear)
+  }, [computed, hasTrades, base, pnlData, taxDivs, activeYear])
 
   const fromPositions = summary?.source === 'positions'
 
@@ -325,7 +346,7 @@ export default function TaxCenter({ trades = [], dividendsAndInterest = [], pnlD
     setOptQty((p) => ({ ...p, ...Object.fromEntries(opts.map((op) => [op.symbol, op.openContracts])) }))
   }
 
-  const noData = trades.length === 0 && pnlData.length === 0
+  const noData = taxTrades.length === 0 && pnlData.length === 0
 
   // ---- 1099-B / Form 8949 worksheet generation (client-side, on the fly) ----
   const mdy = (d) => {
@@ -704,7 +725,10 @@ export default function TaxCenter({ trades = [], dividendsAndInterest = [], pnlD
       {!noData && summary && (
         <>
           {/* Recalculate control */}
-          <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: '10px' }}>
+          <div style={{ display: 'flex', justifyContent: 'flex-end', alignItems: 'center', gap: '12px', marginBottom: '10px', flexWrap: 'wrap' }}>
+            <span style={{ fontSize: '11.5px', color: historyNote ? '#f59e0b' : textMid, flex: 1 }}>
+              {historyNote || `From all ${taxTrades.length.toLocaleString()} stored trades${broker && broker !== 'all' ? ` at ${broker}` : ''}.`}
+            </span>
             <button
               onClick={() => { setComputed(false); clearWhatIf() }}
               style={{ padding: '5px 12px', borderRadius: '6px', border: `1px solid ${border}`, background: surface, color: textMid, fontSize: '12px', cursor: 'pointer' }}

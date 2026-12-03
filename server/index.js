@@ -10225,6 +10225,25 @@ app.get('/api/recent-buys', requireAuth, async (req, res) => {
  * cache, so after the first look this is cheap.
  */
 /**
+ * Every stored trade and dividend/interest row for the Tax tab, which needs the
+ * whole history and must not depend on whichever slice the page happens to
+ * hold. Fed from page state it once calculated a year from a single import's
+ * rows: $2,806 of proceeds for 2026, PLTR's realized reading 0, most tickers
+ * missing.
+ */
+app.get('/api/tax/history', requireAuth, (req, res) => {
+  try {
+    const broker = req.query.broker && req.query.broker !== 'all' ? String(req.query.broker) : null
+    const mine = (r) => !broker || (r.broker || 'robinhood') === broker
+    const trades = databaseService.getAllTradesForUser(req.user.userId).filter(mine)
+    const dividendsAndInterest = (databaseService.getDividendsAndInterestForUser(req.user.userId) || []).filter(mine)
+    res.json({ success: true, trades, dividendsAndInterest })
+  } catch (e) {
+    res.status(500).json({ success: false, error: e.message })
+  }
+})
+
+/**
  * 401k statements. The browser extracts the PDF's text (pdf.js) and posts it;
  * the PDF itself is never uploaded or stored, only the parsed numbers.
  */
