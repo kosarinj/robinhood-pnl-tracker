@@ -3059,7 +3059,8 @@ export class DatabaseService {
         SUM(CASE WHEN trans_code IN ('OEXP', 'OASGN', 'OEXC', 'OEXCS') THEN COALESCE(contracts, 1) ELSE 0 END) as settled_contracts,
         SUM(CASE WHEN trans_code = 'BTO' THEN amount ELSE 0 END) as total_paid,
         SUM(CASE WHEN trans_code = 'STO' THEN amount ELSE 0 END) as total_received,
-        MAX(trans_date) as last_trade_date
+        MAX(trans_date) as last_trade_date,
+        MAX(CASE WHEN trans_code IN ('BTO', 'STO') THEN trans_date END) as last_open_date
       FROM trades
       WHERE is_option = 1 AND user_id = ?
         ${broker ? "AND COALESCE(broker,'robinhood') = ?" : ''}
@@ -3088,6 +3089,7 @@ export class DatabaseService {
           total_paid: r.total_paid || 0,
           total_received: r.total_received || 0,
           last_trade_date: r.last_trade_date,
+          last_open_date: r.last_open_date || null,
         }
       })
       .filter(r => r.net_long > 0 || r.net_short > 0)

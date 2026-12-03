@@ -34,7 +34,10 @@ export function pairSpreads(positions) {
       while (s.left > 0) {
         const avail = longs.filter(l => l.left > 0)
         if (!avail.length) break
-        avail.sort((a, b) => Math.abs(a.strike - s.strike) - Math.abs(b.strike - s.strike))
+        // Equally near on both sides (a 48 short between a 48.5 and a 47.5):
+        // the long opened the same day is the one it was traded with.
+        const apart = l => (l.opened && l.opened === s.opened ? 0 : 1)
+        avail.sort((a, b) => Math.abs(a.strike - s.strike) - Math.abs(b.strike - s.strike) || apart(a) - apart(b))
         const l = avail[0]
         const n = Math.min(s.left, l.left)
         s.left -= n; l.left -= n

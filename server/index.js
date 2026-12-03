@@ -5210,7 +5210,7 @@ app.get('/api/debug-open-breakdown', requireAuth, async (req, res) => {
               ? Math.abs(p.total_received) * (contracts / p.sto_contracts)
               : 0)
         return { ...(e || {}), symbol: p.symbol, ticker: parsed.ticker, contracts, premium,
-          premiumFrom: e ? 'entry' : 'position' }
+          premiumFrom: e ? 'entry' : 'position', opened: p.last_open_date || null }
       })
       .filter(Boolean)
 
@@ -5226,7 +5226,7 @@ app.get('/api/debug-open-breakdown', requireAuth, async (req, res) => {
     for (const e of mine) {
       const parsed = parseOptionDescription(e.symbol)
       const expiry = parsed ? `${parsed.year}-${parsed.month}-${parsed.day}` : null
-      const row = { symbol: e.symbol, expiry, contracts: e.contracts || 1, premiumTotal: e.premium }
+      const row = { symbol: e.symbol, expiry, contracts: e.contracts || 1, premiumTotal: e.premium, opened: e.opened || null }
       if (expiry && expiry < today) { row.skipped = 'expired'; rows.push(row); continue }
 
       const polyTicker = toPolygonTicker(e.symbol)
@@ -5273,7 +5273,7 @@ app.get('/api/debug-open-breakdown', requireAuth, async (req, res) => {
       const expiry = `${parsed.year}-${parsed.month}-${parsed.day}`
       const row = {
         symbol: p.symbol, expiry, side: 'long', contracts: p.net_long,
-        costTotal: Math.abs(p.total_paid),
+        costTotal: Math.abs(p.total_paid), opened: p.last_open_date || null,
       }
       if (expiry < today) { row.skipped = 'expired'; rows.push(row); continue }
       const polyTicker = toPolygonTicker(p.symbol)

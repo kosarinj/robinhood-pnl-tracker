@@ -8,6 +8,7 @@ import PlaybookView from './PlaybookView'
 import { getPref, setPref, subscribePrefs } from '../services/prefs'
 import OptionPayoffChart from './OptionPayoffChart'
 import { pairSpreads } from '../utils/pairSpreads'
+import { groupLegs } from '../utils/groupLegs'
 import { fetchShared, brokerQuery, withQuery } from '../services/dashData'
 import { tickerStatus, statusTitle } from '../utils/positionStatus'
 import { addLongPuts } from '../../server/utils/longPuts'
@@ -3541,6 +3542,29 @@ function OpenContractsPopover({ ticker, detail, stock, anchor, onClose, onEarnin
   const d = detail.data
   const live = (d?.rows || []).filter(r => !r.skipped)
   const hasShares = stock?.pos > 0
+  // Spreads on one line each, then the loose puts and calls. A spread's Entry
+  // and Mark are net per share: bought leg less sold leg, so a credit spread
+  // reads negative (taken in at entry, owed to close now).
+  const grouped = groupLegs(live)
+  const lineOf = (x) => {
+    if (x.kind === 'spread') {
+      const bases = [...new Set(x.legs.map(l => l.basis))]
+      const [txt, colour] = bases.length === 1 ? (label[bases[0]] || ['no mark', textMid]) : ['mixed prices', '#f59e0b']
+      return { name: x.name, qty: `${x.contracts}×`, qtyColour: '#3b82f6',
+        sub: `${x.debit ? 'debit' : 'credit'} · $${x.width} wide · ${txt}`, subColour: colour,
+        entry: x.entry, mark: x.mark, pnl: x.openPnl, net: true,
+        title: x.legs.map(l => `${l.side === 'long' ? 'Bought' : 'Sold'} ${l.contracts} ${l.symbol}: mark ${l.mark ?? '—'}, open ${l.openPnl != null ? Math.round(l.openPnl) : '—'}`).join('\n') }
+    }
+    const [txt, colour] = label[x.basis] || ['no mark', textMid]
+    return { name: legName(x), qty: `${x.side === 'long' ? '+' : '−'}${x.contracts}`,
+      qtyColour: x.side === 'long' ? '#22c55e' : '#f59e0b',
+      sub: txt + (x.volume != null ? ` · vol ${x.volume}` : ''), subColour: colour,
+      entry: x.side === 'long' ? x.costPerShare : x.premiumPerShare, mark: x.mark, pnl: x.openPnl, title: x.symbol }
+  }
+  const sections = [['Spreads', grouped.spreads], ['Puts', grouped.puts], ['Calls', grouped.calls], ['Other', grouped.other]]
+    .filter(([, xs]) => xs.length)
+    .map(([name, xs]) => [name, xs.map(lineOf), xs.reduce((a, x) => a + (x.openPnl || 0), 0)])
+  const netMoney = (v) => (v != null ? `${v < 0 ? '−' : ''}${fmt(Math.abs(v))}` : '—')
   const th = { padding: '4px 10px 4px 0', fontSize: 10.5, fontWeight: 600, color: textMid,
     textTransform: 'uppercase', letterSpacing: '0.04em', textAlign: 'right', whiteSpace: 'nowrap',
     borderBottom: `1px solid ${border}` }
@@ -3595,14 +3619,17 @@ function OpenContractsPopover({ ticker, detail, stock, anchor, onClose, onEarnin
           <div>
             {hasShares && item('sh', 'Shares', stock.pos.toLocaleString(), '#3b82f6',
               `Avg ${money(stock.avgCost)} · Now ${money(stock.price)}`, stock.stockPnl)}
-            {live.map((r, i) => {
-              const [txt, colour] = label[r.basis] || ['no mark', textMid]
-              const entry = r.side === 'long' ? r.costPerShare : r.premiumPerShare
-              return item(i, legName(r), `${r.side === 'long' ? '+' : '−'}${r.contracts}`,
-                r.side === 'long' ? '#22c55e' : '#f59e0b',
-                <>Entry {money(entry)} · Mark {money(r.mark)} <span style={{ color: colour, fontSize: 10.5 }}>{txt}</span></>,
-                r.openPnl)
-            })}
+            {sections.map(([name, lines, sum]) => (
+              <React.Fragment key={name}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 10.5, fontWeight: 700, color: textMid,
+                  textTransform: 'uppercase', letterSpacing: '0.04em', padding: '8px 0 2px' }}>
+                  <span>{name}</span><span style={{ color: pnlColor(sum, isDark) }}>{signed(sum)}</span>
+                </div>
+                {lines.map((x, i) => item(`${name}${i}`, x.name, x.qty, x.qtyColour,
+                  <>Entry {x.net ? netMoney(x.entry) : money(x.entry)} · Mark {x.net ? netMoney(x.mark) : money(x.mark)} <span style={{ color: x.subColour, fontSize: 10.5 }}>{x.sub}</span></>,
+                  x.pnl))}
+              </React.Fragment>
+            ))}
             {live.length === 0 && <div style={{ fontSize: 12, color: textMid, padding: '6px 0' }}>No open option contracts.</div>}
             {item('opt', 'Options open', null, null, '', d.totalOpenPnl)}
             {Number.isFinite(stock?.netPlusOpen) && item('net', 'Net + Open (row)', null, null, '', stock.netPlusOpen, true)}
@@ -3634,28 +3661,27 @@ function OpenContractsPopover({ ticker, detail, stock, anchor, onClose, onEarnin
                 </td>
               </tr>
             )}
-            {live.map((r, i) => {
-              const [txt, colour] = label[r.basis] || ['no mark', textMid]
-              const entry = r.side === 'long' ? r.costPerShare : r.premiumPerShare
-              return (
-                <tr key={i} title={r.symbol}>
-                  <td style={{ ...td, textAlign: 'left' }}>
-                    {legName(r)}
-                    <div style={{ fontSize: 10, color: colour }}>
-                      {txt}{r.volume != null && <span style={{ color: textMid }}> · vol {r.volume}</span>}
-                    </div>
-                  </td>
-                  <td style={{ ...td, fontWeight: 600, color: r.side === 'long' ? '#22c55e' : '#f59e0b' }}>
-                    {r.side === 'long' ? '+' : '−'}{r.contracts}
-                  </td>
-                  <td style={td}>{money(entry)}</td>
-                  <td style={td}>{money(r.mark)}</td>
-                  <td style={{ ...td, ...last, fontWeight: 700, color: pnlColor(r.openPnl, isDark) }}>
-                    {signed(r.openPnl)}
-                  </td>
+            {sections.map(([name, lines, sum]) => (
+              <React.Fragment key={name}>
+                <tr>
+                  <td colSpan={4} style={{ ...td, textAlign: 'left', paddingTop: 9, fontSize: 10.5, fontWeight: 700, color: textMid,
+                    textTransform: 'uppercase', letterSpacing: '0.04em' }}>{name}</td>
+                  <td style={{ ...td, ...last, paddingTop: 9, fontSize: 11, fontWeight: 600, color: pnlColor(sum, isDark) }}>{signed(sum)}</td>
                 </tr>
-              )
-            })}
+                {lines.map((x, i) => (
+                  <tr key={i} title={x.title}>
+                    <td style={{ ...td, textAlign: 'left', paddingLeft: 8 }}>
+                      {x.name}
+                      <div style={{ fontSize: 10, color: x.subColour }}>{x.sub}</div>
+                    </td>
+                    <td style={{ ...td, fontWeight: 600, color: x.qtyColour }}>{x.qty}</td>
+                    <td style={td}>{x.net ? netMoney(x.entry) : money(x.entry)}</td>
+                    <td style={td}>{x.net ? netMoney(x.mark) : money(x.mark)}</td>
+                    <td style={{ ...td, ...last, fontWeight: 700, color: pnlColor(x.pnl, isDark) }}>{signed(x.pnl)}</td>
+                  </tr>
+                ))}
+              </React.Fragment>
+            ))}
             {live.length === 0 && (
               <tr><td colSpan={5} style={{ ...td, textAlign: 'left', color: textMid }}>No open option contracts.</td></tr>
             )}
