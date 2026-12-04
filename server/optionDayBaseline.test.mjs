@@ -72,6 +72,18 @@ try {
   add('2026-08-28', 'BTO', ADDED, 1, -100, true)
   add(TODAY, 'BTO', ADDED, 2, -60, true)        // 60 / 200 = 0.30
 
+  // Held overnight and sold this afternoon -- the case Day P&L used to drop.
+  const SOLD = 'MRVL 12/4/2026 Put $95.00'
+  add('2026-08-20', 'BTO', SOLD, 3, -600, true)
+  add(TODAY, 'STC', SOLD, 2, 650, false)
+  // A short bought back today, and a long that expired today.
+  const COVERED = 'CRWV 12/4/2026 Put $80.00'
+  add('2026-08-20', 'STO', COVERED, 1, 300, false)
+  add(TODAY, 'BTC', COVERED, 1, -40, true)
+  const EXPIRED = 'CRWV 9/3/2026 Put $70.00'
+  add('2026-08-20', 'BTO', EXPIRED, 2, -50, true)
+  add(TODAY, 'OEXP', EXPIRED, 2, 0, false)
+
   const base = databaseService.getOptionDayBaseline(userId, TODAY)
 
   test('a re-bought leg counts as held NOTHING into today', () => {
@@ -114,6 +126,28 @@ try {
 
   test('an unknown symbol is absent rather than guessed at', () => {
     assert.equal(base['NOPE 1/1/2027 Call $1.00'], undefined)
+  })
+
+  test('closes dated today carry their contracts and fill dollars', () => {
+    assert.equal(base[SOLD].priorLong, 3)
+    assert.equal(base[SOLD].closedLong, 2)
+    assert.equal(base[SOLD].closedLongAmount, 650)
+    assert.equal(base[COVERED].priorShort, 1)
+    assert.equal(base[COVERED].closedShort, 1)
+    assert.equal(base[COVERED].closedShortAmount, 40)
+    assert.equal(base[EXPIRED].priorLong, 2)
+    assert.equal(base[EXPIRED].expiredToday, 2)
+  })
+
+  test("the stock day flows report today's buys and sells only", () => {
+    const sIns = db.prepare(`INSERT INTO trades (upload_date, trans_date, trans_code, symbol, quantity, price, amount, description, is_buy, is_option, user_id, broker)
+      VALUES (@d, @d, @tc, 'MRVL', @q, 0, @amt, 'MRVL', @b, 0, ${userId}, 'robinhood')`)
+    sIns.run({ d: '2026-08-01', tc: 'Buy', q: 300, amt: 30000, b: 1 })
+    sIns.run({ d: TODAY, tc: 'Sell', q: 100, amt: 9500, b: 0 })
+    sIns.run({ d: TODAY, tc: 'Buy', q: 50, amt: 4700, b: 1 })
+    const fl = databaseService.getStockDayFlows(userId, TODAY).MRVL
+    assert.equal(fl.soldQty, 100); assert.equal(fl.soldAmount, 9500)
+    assert.equal(fl.boughtQty, 50); assert.equal(fl.boughtAmount, 4700)
   })
 
   console.log(`\n${passed} passed`)

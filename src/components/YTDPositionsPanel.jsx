@@ -3819,6 +3819,7 @@ function DayOptionsPopover({ row, anchor, onClose, isDark, fmt, pnlColor }) {
           <div style={{ fontSize: 10.5, color: textMid, marginTop: 1 }}>
             {l.prevMark != null ? `${fmt(l.prevMark)} → ${fmt(l.nowMark)}` : `now ${fmt(l.nowMark)}`}
             {l.perShare != null && <> · {l.perShare >= 0 ? '+' : ''}{fmt(l.perShare)}/sh in your favour</>}
+            {l.closedToday && <> · closed today (→ fill)</>}
             {l.partial && (
               <span title="Part of this leg was opened today, so only the contracts held overnight were charged the overnight move. The rest is priced from its entry."> · part opened today</span>
             )}

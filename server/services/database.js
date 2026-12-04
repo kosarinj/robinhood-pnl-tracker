@@ -3033,11 +3033,28 @@ export class DatabaseService {
         GROUP BY symbol, trans_code
       `).all(...args([today]))
 
+      // Closes dated today, with what they filled for. A leg closed today is
+      // gone from the open book, and without these its move from yesterday's
+      // close to the fill vanished from Day P&L. OEXP is an expiry at zero;
+      // assignments/exercises move shares instead, so they are left out.
+      const closed = db.prepare(`
+        SELECT symbol, trans_code,
+               SUM(COALESCE(contracts, 1)) AS contracts,
+               SUM(ABS(amount)) AS amount
+        FROM trades
+        WHERE is_option = 1 AND user_id = ? ${brokerClause} AND trans_date = ?
+          AND trans_code IN ('STC','BTC','OEXP')
+        GROUP BY symbol, trans_code
+      `).all(...args([today]))
+
       const out = {}
       const row = sym => (out[sym] = out[sym] || {
         priorLong: 0, priorShort: 0,
         openedLong: 0, openedLongPrice: 0,
         openedShort: 0, openedShortPrice: 0,
+        closedLong: 0, closedLongAmount: 0,
+        closedShort: 0, closedShortAmount: 0,
+        expiredToday: 0,
       })
       prior.forEach(r => {
         const longOpen = (r.bto || 0) - (r.stc || 0)
@@ -3057,9 +3074,44 @@ export class DatabaseService {
         if (r.trans_code === 'BTO') { e.openedLong = c; e.openedLongPrice = perShare }
         else { e.openedShort = c; e.openedShortPrice = perShare }
       })
+      closed.forEach(r => {
+        const e = row(r.symbol)
+        const c = r.contracts || 0
+        if (r.trans_code === 'STC') { e.closedLong += c; e.closedLongAmount += Math.abs(r.amount || 0) }
+        else if (r.trans_code === 'BTC') { e.closedShort += c; e.closedShortAmount += Math.abs(r.amount || 0) }
+        else e.expiredToday += c
+      })
       return out
     } catch (e) {
       console.error('Error building option day baseline:', e)
+      return {}
+    }
+  }
+
+  /**
+   * Today's share trades per symbol: quantity and dollars bought and sold.
+   * Day P&L moves the shares held NOW by (price - prior close); shares sold
+   * today, or bought at a fill away from the prior close, need these to be
+   * counted the way the broker counts them.
+   */
+  getStockDayFlows(userId = 1, today, broker = null) {
+    try {
+      const rows = db.prepare(`
+        SELECT symbol,
+          SUM(CASE WHEN is_buy = 1 THEN quantity ELSE 0 END) AS boughtQty,
+          SUM(CASE WHEN is_buy = 1 THEN ABS(amount) ELSE 0 END) AS boughtAmount,
+          SUM(CASE WHEN is_buy = 0 THEN quantity ELSE 0 END) AS soldQty,
+          SUM(CASE WHEN is_buy = 0 THEN ABS(amount) ELSE 0 END) AS soldAmount
+        FROM trades
+        WHERE is_option = 0 AND user_id = ? ${broker ? "AND COALESCE(broker,'robinhood') = ?" : ''}
+          AND trans_date = ? AND quantity > 0 AND UPPER(COALESCE(trans_code,'')) IN ('BUY','SELL')
+        GROUP BY symbol
+      `).all(...[userId, ...(broker ? [broker] : []), today])
+      const out = {}
+      rows.forEach(r => { out[r.symbol] = r })
+      return out
+    } catch (e) {
+      console.error('Error building stock day flows:', e)
       return {}
     }
   }

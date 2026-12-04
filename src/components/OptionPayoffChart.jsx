@@ -353,7 +353,7 @@ export default function OptionPayoffChart({ ticker, legs, spot, legSpot: legSpot
                   </span>
                   <div style={{ fontSize: 10, color: textMid, marginTop: 1 }}>
                     exp {leg.expiry}
-                    {leg.settling && ' · settled'}
+                    {leg.settling && ' · expired — held at its final value'}
                     {!leg.priced && ' · no mark'}
                   </div>
                 </div>

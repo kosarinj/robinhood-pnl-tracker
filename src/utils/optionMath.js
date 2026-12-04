@@ -85,7 +85,9 @@ export function probKeepCredit(S, shortStrike, T, sigma, type, r = RISK_FREE) {
 /** Years to expiry from a YYYY-MM-DD string, using the 16:00 ET close. */
 export function yearsTo(expiry) {
   if (!expiry) return null
-  const ms = new Date(`${expiry}T20:00:00Z`).getTime() - Date.now()
+  // 21:00Z is 16:00 EST. 20:00Z (16:00 EDT) ended an expiring leg's life an
+  // hour early all winter, and an ended leg is now frozen at its mark.
+  const ms = new Date(`${expiry}T21:00:00Z`).getTime() - Date.now()
   return ms / (365.25 * 24 * 3600 * 1000)
 }
 
@@ -153,7 +155,17 @@ export function prepareLeg(leg, spot) {
     // admits no vol, but it is still a real leg with a real payoff.
     sigma = impliedVol(leg.markPrice, spot, leg.strike, T, RISK_FREE, leg.optionType) || 0.001
   }
-  return { ...leg, T, sigma, settling, priced: settling || sigma > 0 }
+  // Past its last bell the contract is done: it settled on the closing price,
+  // so a move from here can't change what it pays. Pricing it at intrinsic of
+  // each hypothetical price, as before, charged expired-worthless puts with
+  // losses (or gains) for moves that happen after they stopped existing.
+  // Frozen at its final mark, or at exercise value at the current price when
+  // there is no mark.
+  const settledValue = settling
+    ? (leg.markPrice >= 0 && leg.markPrice != null ? leg.markPrice
+      : spot > 0 ? intrinsic(leg.optionType, spot, leg.strike) : 0)
+    : null
+  return { ...leg, T, sigma, settling, settledValue, priced: settling || sigma > 0 }
 }
 
 /**
@@ -185,10 +197,14 @@ export function legPnlFromMark(leg, markPerShare) {
 export function pnlAtPrice(preparedLegs, spot, S1) {
   let today = 0, expiry = 0, unpriced = 0
   for (const leg of preparedLegs) {
-    expiry += legPnlFromMark(leg, intrinsic(leg.optionType, S1, leg.strike))
     if (leg.settling) {
-      today += legPnlFromMark(leg, intrinsic(leg.optionType, S1, leg.strike))
-    } else if (leg.priced) {
+      const v = legPnlFromMark(leg, leg.settledValue ?? intrinsic(leg.optionType, S1, leg.strike))
+      today += v
+      expiry += v
+      continue
+    }
+    expiry += legPnlFromMark(leg, intrinsic(leg.optionType, S1, leg.strike))
+    if (leg.priced) {
       const m = repriceFromAnchor({
         type: leg.optionType, mark: leg.markPrice, S0: spot, S1,
         K: leg.strike, T0: leg.T, sigma: leg.sigma,

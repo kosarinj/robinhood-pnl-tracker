@@ -4144,6 +4144,62 @@ app.get('/api/options-pnl/ytd', requireAuth, async (req, res) => {
           pnlFromMark: (m) => (m - leg.costPerShare) * shares,
         })
       })
+
+      // Contracts CLOSED today. The loops above only see what is still open,
+      // so a put held overnight and sold this afternoon dropped out of Day P&L
+      // entirely -- its move from yesterday's close to the fill went nowhere,
+      // while the broker counts it. On a day spent locking in gains on puts that
+      // left the day reading far worse than the account: -3,800 against -2,000.
+      //
+      // Per contract and side, the whole day is
+      //   value now - value at yesterday's close - paid today + received today.
+      // The loops already booked held x (now - prev) + fresh x (now - entry)
+      // for the N still open (held = min(prior, N), as daySplit splits it).
+      // What's left touches no current mark:
+      //   long:  closedFill - (prior - held) x prev - (opened - fresh) x entry
+      //   short: the same with the sign turned over.
+      Object.entries(dayBaseline).forEach(([symbol, b]) => {
+        const sides = [
+          { side: 'long', P: b.priorLong, O: b.openedLong, e: b.openedLongPrice, C: b.closedLong, cash: b.closedLongAmount },
+          { side: 'short', P: b.priorShort, O: b.openedShort, e: b.openedShortPrice, C: b.closedShort, cash: b.closedShortAmount },
+        ]
+        // An expiry today closes the long side first, as the open book nets it.
+        let exp = b.expiredToday || 0
+        for (const s of sides) {
+          const x = Math.min(exp, Math.max(0, s.P + s.O - s.C))
+          s.C += x; exp -= x
+        }
+        for (const s of sides) {
+          if (!(s.C > 0)) continue
+          const parsed = parseOptionDescription(symbol)
+          if (!parsed?.ticker) continue
+          const ticker = parsed.ticker
+          if (onlyTicker && ticker !== onlyTicker) continue
+          const N = Math.max(0, s.P + s.O - s.C)
+          const held = Math.min(s.P, N)
+          const fresh = N - held
+          const fromPrior = Math.max(0, s.P - held)
+          const fromToday = Math.max(0, s.O - fresh)
+          const prev = fromPrior > 0 ? (prevSaved(parsed) ?? (optPrevClose[symbol] > 0 ? optPrevClose[symbol] : null)) : 0
+          if (fromPrior > 0 && !(prev > 0)) {
+            // Expired-worthless puts often have no saved close; anything else
+            // without a prior mark can't be moved honestly.
+            if (s.cash === 0) continue
+            dayGapTickers.add(ticker)
+            continue
+          }
+          const longDollars = s.cash - fromPrior * prev * 100 - fromToday * (s.e || 0) * 100
+          const dollars = s.side === 'long' ? longDollars : -longDollars
+          openDailyByTicker[ticker] = (openDailyByTicker[ticker] || 0) + dollars
+          recordDayLeg(ticker, {
+            symbol, ...legIdent(parsed), contracts: s.C, side: s.side,
+            // nowMark carries the average fill, which is where this leg ended.
+            prevMark: fromPrior > 0 ? prev : null, nowMark: s.cash / (s.C * 100),
+            perShare: null, dollars, basis: 'market',
+            closedToday: true,
+          })
+        }
+      })
     } else {
       // As-of view: open premium = credit still open on short legs, taken from the
       // LIFO leftover (positions still open on the as-of date). Open P&L is a
@@ -4541,6 +4597,7 @@ app.get('/api/options-pnl/ytd', requireAuth, async (req, res) => {
       try { weeklyChange = await priceService.fetchWeeklyChange(allTickers) } catch (e) { console.warn('YTD weekly change fetch failed:', e.message) }
       try { dailyChange = await priceService.fetchDailyChange(allTickers) } catch (e) { console.warn('YTD daily change fetch failed:', e.message) }
     }
+    const stockDayFlows = asOf ? {} : databaseService.getStockDayFlows(userId, todayStrLocal(), brokerFilter)
 
     const r2raw = n => Math.round(n * 100) / 100
     // Record today's open short-call value, and read the two weekly baselines.
@@ -4632,8 +4689,18 @@ app.get('/api/options-pnl/ytd', requireAuth, async (req, res) => {
         const dc = dailyChange[e.ticker]
         // Today's mark-to-market move (EOD close → now): shares × stock day move +
         // the option side accumulated above (contracts × 100 × option day move).
+        // Shares traded today: the held-now term alone dropped anything sold
+        // today and charged shares bought today the move from a close they never
+        // saw. Whole day = N*now - P*prev - bought$ + sold$, and with
+        // P = N - boughtQty + soldQty that is the held-now term plus
+        // (boughtQty - soldQty)*prev - bought$ + sold$.
+        const fl = !asOf ? stockDayFlows[e.ticker] : null
+        const flowAdj = fl && dc && dc.prevClose > 0
+          ? ((fl.boughtQty || 0) - (fl.soldQty || 0)) * dc.prevClose - (fl.boughtAmount || 0) + (fl.soldAmount || 0)
+          : 0
         const dayStockPnl = (sp && sp.position > 0 && dc && dc.prevClose > 0)
-          ? r2(sp.position * (dc.current - dc.prevClose)) : null
+          ? r2(sp.position * (dc.current - dc.prevClose) + flowAdj)
+          : (fl && dc && dc.prevClose > 0 ? r2(flowAdj) : null)
         const dayOptionPnl = openDailyByTicker[e.ticker] != null ? r2(openDailyByTicker[e.ticker]) : null
         // A day is only reportable when every side of the position is in it.
         // Shares held but no daily price left dayStockPnl null, and this then

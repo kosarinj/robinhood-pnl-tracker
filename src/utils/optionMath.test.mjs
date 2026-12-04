@@ -297,4 +297,25 @@ test('total counts only what was actually projected', () => {
   assert.equal(r.unpriced, 1)
 })
 
+test('an expired leg holds its final value at every price', () => {
+  // HOOD weeklies after the bell on expiry day: worthless, and nothing the
+  // stock does next can change that.
+  const longPut = prepareLeg({ optionType: 'put', strike: 70, expiry: '2020-01-03', isLong: true,
+    openContracts: 2, avgCostPerContract: 80, markPrice: 0 }, 75)
+  const shortPut = prepareLeg({ optionType: 'put', strike: 72, expiry: '2020-01-03', isLong: false,
+    openContracts: 1, avgCostPerContract: 120, markPrice: 0 }, 75)
+  const at = (p) => pnlAtPrice([longPut, shortPut], 75, p)
+  for (const p of [50, 65, 75, 90]) {
+    assert.equal(at(p).today, -160 + 120, `today at ${p}`)
+    assert.equal(at(p).expiry, -160 + 120, `expiry at ${p}`)
+  }
+})
+
+test('an expired ITM leg is fixed at its settled mark, not re-exercised at each price', () => {
+  const p = prepareLeg({ optionType: 'put', strike: 80, expiry: '2020-01-03', isLong: true,
+    openContracts: 1, avgCostPerContract: 100, markPrice: 5 }, 75)
+  assert.equal(pnlAtPrice([p], 75, 60).today, 400)
+  assert.equal(pnlAtPrice([p], 75, 90).expiry, 400)
+})
+
 console.log(`\n${passed} passed\n`)
