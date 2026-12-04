@@ -3360,7 +3360,7 @@ export class DatabaseService {
         WHERE (is_option = 0 OR is_option IS NULL) AND user_id = ?
           ${asOf ? 'AND trans_date <= ?' : ''}
           ${broker ? "AND COALESCE(broker,'robinhood') = ?" : ''}
-        ORDER BY trans_date ASC, id ASC
+        ORDER BY trans_date ASC, is_buy DESC, id ASC
       `).all(...[userId, ...(asOf ? [asOf] : []), ...(broker ? [broker] : [])])
 
       const splits = this.getSplits([...new Set(rows.map(r => r.symbol))])
@@ -3371,11 +3371,13 @@ export class DatabaseService {
         const f = this.splitFactor(splits[r.symbol], r.trans_date)
         const qty = (r.qty || 0) * f
         if (!(qty > 0)) continue
-        const st = state[r.symbol] || (state[r.symbol] = { shares: 0, cost: 0 })
+        const st = state[r.symbol] || (state[r.symbol] = { shares: 0, cost: 0, day: null, dayQty: 0, dayCost: 0 })
 
         if (r.is_buy === 1) {
           st.shares += qty
           st.cost += (r.amt || 0)          // cash paid is unchanged by a split
+          if (st.day !== r.trans_date) { st.day = r.trans_date; st.dayQty = 0; st.dayCost = 0 }
+          st.dayQty += qty; st.dayCost += (r.amt || 0)
           continue
         }
 
@@ -3384,7 +3386,18 @@ export class DatabaseService {
         // covered part is booked — inventing a basis would manufacture profit.
         const covered = Math.min(qty, st.shares)
         if (covered > 1e-9) {
-          const avgThen = st.cost / st.shares
+          // Shares bought the SAME day go first, at their own price: buy 7 and
+          // sell 7 is a round trip worth (sell - buy) x 7. Matched against the
+          // whole holding's average it read -413 here -- a figure that only
+          // moved money between Net and Open. Taxes keep FIFO (Tax tab).
+          const sameDay = st.day === r.trans_date ? Math.min(covered, st.dayQty) : 0
+          const dayAvg = sameDay > 0 ? st.dayCost / st.dayQty : 0
+          if (sameDay > 0) {
+            st.shares -= sameDay; st.cost -= dayAvg * sameDay
+            st.dayQty -= sameDay; st.dayCost -= dayAvg * sameDay
+          }
+          const rest = covered - sameDay
+          const avgThen = st.shares > 1e-9 ? st.cost / st.shares : 0
           const proceedsPerShare = (r.amt || 0) / qty
           // A manual cost is what the holder says the position cost, and the
           // unrealized half is already measured against it. Booking realized
@@ -3394,7 +3407,7 @@ export class DatabaseService {
           // gain. State keeps tracking real cash — only what is reported moves.
           const ov = overrides[r.symbol]
           const basis = ov > 0 ? ov : avgThen
-          const pnl = (proceedsPerShare - basis) * covered
+          const pnl = proceedsPerShare * covered - dayAvg * sameDay - basis * rest
           // A per-symbol start wins over the global one. Rolling positions get
           // reopened, and "where am I on THIS position" needs a date per name
           // — a flat holding otherwise reports a year of old sales as though
@@ -3403,9 +3416,9 @@ export class DatabaseService {
           if (!start || String(r.trans_date) >= start) {
             result[r.symbol] = (result[r.symbol] || 0) + pnl
           }
-          st.cost -= avgThen * covered
-          st.shares -= covered
-          if (st.shares <= 1e-9) { st.shares = 0; st.cost = 0 }
+          st.cost -= avgThen * rest
+          st.shares -= rest
+          if (st.shares <= 1e-9) { st.shares = 0; st.cost = 0; st.dayQty = 0; st.dayCost = 0 }
         }
       }
 
@@ -3441,7 +3454,7 @@ export class DatabaseService {
         WHERE (is_option = 0 OR is_option IS NULL) AND user_id = ?
           ${asOf ? 'AND trans_date <= ?' : ''}
           ${broker ? "AND COALESCE(broker,'robinhood') = ?" : ''}
-        ORDER BY trans_date ASC, id ASC
+        ORDER BY trans_date ASC, is_buy DESC, id ASC
       `).all(...[userId, ...(asOf ? [asOf] : []), ...(broker ? [broker] : [])])
 
       const splits = this.getSplits([...new Set(rows.map(r => r.symbol))])
@@ -3461,13 +3474,29 @@ export class DatabaseService {
           if (ov > 0 && st.shares > 1e-9) st.cost = st.shares * ov
         }
 
-        if (r.is_buy === 1) { st.shares += qty; st.cost += (r.amt || 0); continue }
+        if (r.is_buy === 1) {
+          st.shares += qty; st.cost += (r.amt || 0)
+          if (st.day !== r.trans_date) { st.day = r.trans_date; st.dayQty = 0; st.dayCost = 0 }
+          st.dayQty += qty; st.dayCost += (r.amt || 0)
+          continue
+        }
         const covered = Math.min(qty, st.shares)
         if (covered > 1e-9) {
-          const avgThen = st.cost / st.shares
-          st.cost -= avgThen * covered
-          st.shares -= covered
-          if (st.shares <= 1e-9) { st.shares = 0; st.cost = 0 }
+          // Same-day shares leave first at their own cost, as in
+          // getStockRealizedPnL, so realized and open stay on one basis.
+          const sameDay = st.day === r.trans_date ? Math.min(covered, st.dayQty || 0) : 0
+          if (sameDay > 0) {
+            const dayAvg = st.dayCost / st.dayQty
+            st.shares -= sameDay; st.cost -= dayAvg * sameDay
+            st.dayQty -= sameDay; st.dayCost -= dayAvg * sameDay
+          }
+          const rest = covered - sameDay
+          if (rest > 1e-9 && st.shares > 1e-9) {
+            const avgThen = st.cost / st.shares
+            st.cost -= avgThen * rest
+            st.shares -= rest
+          }
+          if (st.shares <= 1e-9) { st.shares = 0; st.cost = 0; st.dayQty = 0; st.dayCost = 0 }
         }
       }
 
