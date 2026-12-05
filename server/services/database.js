@@ -3257,20 +3257,49 @@ export class DatabaseService {
    * split-adjusted; the core rows stay raw, as the callers expect.
    */
   splitStockTrades(userId, rows) {
+    // Marked buys are trades whole. From AUTO_SAME_DAY_SINCE, a buy and a sale
+    // of one ticker on one date are a round trip by definition, so that many
+    // shares are a trade without being marked; any extra bought that day stays
+    // in the core. Before that date only marks count, so past figures (HOOD's
+    // 8/27 sell-and-rebuy of 100) don't move.
+    const AUTO_SAME_DAY_SINCE = '2026-12-01'
     const keys = this.getStockTradeKeys(userId)
-    if (!keys.size) return { rows, trades: {} }
-    const marked = rows.filter(r => r.is_buy === 1 && keys.has(this.stockTradeKey(r)))
-    if (!marked.length) return { rows, trades: {} }
-    const syms = new Set(marked.map(r => r.symbol))
-    const splits = this.getSplits([...syms])
-    const markedIds = new Set(marked.map(r => r.id))
+    const markedIds = new Set(keys.size
+      ? rows.filter(r => r.is_buy === 1 && keys.has(this.stockTradeKey(r))).map(r => r.id) : [])
+    const recent = rows.filter(r => String(r.trans_date) >= AUTO_SAME_DAY_SINCE)
+    const soldOn = {}
+    for (const r of recent) if (r.is_buy !== 1 && r.qty > 0) {
+      const k = r.symbol + '|' + r.trans_date
+      soldOn[k] = (soldOn[k] || 0) + r.qty
+    }
+    if (!markedIds.size && !Object.keys(soldOn).length) return { rows, trades: {} }
+    const splits = this.getSplits([...new Set(rows.map(r => r.symbol))])
+    const fOf = (r) => this.splitFactor(splits[r.symbol], r.trans_date)
+    // Shares of each buy (split-adjusted) that are a trade.
+    const tradeQty = {}
+    for (const r of rows) if (markedIds.has(r.id)) tradeQty[r.id] = (r.qty || 0) * fOf(r)
+    // Marked buys use up a day's sales first; auto fills what is left.
+    const left = {}
+    for (const [k, q] of Object.entries(soldOn)) left[k] = q
+    for (const r of recent) if (markedIds.has(r.id)) {
+      const k = r.symbol + '|' + r.trans_date
+      if (left[k] != null) left[k] = Math.max(0, left[k] - (r.qty || 0))
+    }
+    for (const r of recent) {
+      if (r.is_buy !== 1 || markedIds.has(r.id) || !(r.qty > 0)) continue
+      const k = r.symbol + '|' + r.trans_date
+      const take = Math.min(r.qty, left[k] || 0)
+      if (take > 1e-9) { tradeQty[r.id] = take * fOf(r); left[k] -= take }
+    }
+    const syms = new Set(rows.filter(r => tradeQty[r.id] > 0).map(r => r.symbol))
+    if (!syms.size) return { rows, trades: {} }
+
     const trades = {}
     const takenRaw = {}
     for (const sym of syms) {
       const mine = rows.filter(r => r.symbol === sym)
-      const fOf = (r) => this.splitFactor(splits[sym], r.trans_date)
       const m = matchTradeLots(mine.map(r => ({ id: r.id, date: r.trans_date, isBuy: r.is_buy === 1,
-        qty: (r.qty || 0) * fOf(r), amount: r.amt })), x => markedIds.has(x.id))
+        qty: (r.qty || 0) * fOf(r), amount: r.amt })), x => tradeQty[x.id] || 0)
       trades[sym] = m
       for (const r of mine) {
         if (m.takenBySale[r.id]) takenRaw[r.id] = m.takenBySale[r.id] / fOf(r)
@@ -3278,11 +3307,11 @@ export class DatabaseService {
     }
     const out = []
     for (const r of rows) {
-      if (markedIds.has(r.id)) continue
-      const t = takenRaw[r.id]
+      // A buy gives up its trade shares; a sale gives up what the trades took.
+      const t = r.is_buy === 1 ? (tradeQty[r.id] ? tradeQty[r.id] / fOf(r) : 0) : (takenRaw[r.id] || 0)
       if (!t) { out.push(r); continue }
-      const left = (r.qty || 0) - t
-      if (left > 1e-9) out.push({ ...r, qty: left, amt: (r.amt || 0) * left / r.qty })
+      const rest = (r.qty || 0) - t
+      if (rest > 1e-9) out.push({ ...r, qty: rest, amt: (r.amt || 0) * rest / r.qty })
     }
     return { rows: out, trades }
   }

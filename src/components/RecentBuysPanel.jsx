@@ -187,6 +187,7 @@ export default function RecentBuysPanel({ broker = 'all' }) {
         then to the newest buy at all, so selling or being assigned on 100 shares only marks 100 shares as sold.
         Hover a status to see each sale. Tick <strong>Trade</strong> on a buy to keep it apart from your core shares:
         its sale then books exactly sell − buy in realized P&amp;L (newest trade sells first), and the ticker's + popup lists it.
+        Shares bought and sold on the same day (from 12/1) count as a trade automatically, up to the shares sold that day — no tick needed.
       </div>
     </div>
   )

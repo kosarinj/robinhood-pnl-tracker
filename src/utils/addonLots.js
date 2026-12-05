@@ -7,8 +7,9 @@
  * a position bought far higher makes a winning trade look like a big loser.
  *
  * Rules:
- *   - Only buys the user marked (isTrade) become trade lots. Nothing is
- *     inferred, so a ticker with no marks is untouched everywhere.
+ *   - Buys the user marked become trade lots whole. A same-day round trip
+ *     (bought and sold on one date) is one automatically, up to the shares
+ *     sold that day; the caller decides and passes a share count.
  *   - A sale takes open trade lots first, NEWEST first; anything beyond them
  *     is a sale of core shares and goes on to the normal cost methods.
  *   - On one date buys are taken before sells, so buy-and-sell the same day is
@@ -35,7 +36,11 @@ export function matchTradeLots(rows, isTrade) {
   for (const r of ordered) {
     const price = Math.abs(r.amount || 0) / r.qty
     if (r.isBuy) {
-      if (isTrade(r)) open.push({ id: r.id, date: r.date, qty: r.qty, price })
+      // isTrade answers true (the whole buy) or a share count (part of it,
+      // for a same-day round trip smaller than the buy).
+      const t = isTrade(r)
+      const q = t === true ? r.qty : Math.min(r.qty, Math.max(0, Number(t) || 0))
+      if (q > EPS) open.push({ id: r.id, date: r.date, qty: q, price })
       continue
     }
     let left = r.qty
