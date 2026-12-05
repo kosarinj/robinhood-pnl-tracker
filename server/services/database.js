@@ -2,6 +2,7 @@ import Database from 'better-sqlite3'
 import { fileURLToPath } from 'url'
 import { dirname, join } from 'path'
 import { existsSync } from 'fs'
+import { matchTradeLots } from '../../src/utils/addonLots.js'
 
 /**
  * True when a stored IBKR close was last written during the regular session
@@ -1107,6 +1108,22 @@ try {
   `)
 } catch (error) {
   console.error('Migration error (retirement_statements):', error)
+}
+
+// Share buys the user marked as TRADES (see src/utils/addonLots.js). Keyed by
+// the trade's own fields, not its row id, so a re-import that rewrites rows
+// can't detach a mark.
+try {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS stock_trade_tags (
+      user_id INTEGER NOT NULL,
+      trade_key TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY (user_id, trade_key)
+    )
+  `)
+} catch (error) {
+  console.error('Migration error (stock_trade_tags):', error)
 }
 
 // Daily IBKR option closes — the matched baseline for Day P&L. Without one,
@@ -3212,12 +3229,70 @@ export class DatabaseService {
    *               position, which is how PLTR read $160.32 against a broker's
    *               $132.19.
    */
+  /** The key a trade mark is stored under: symbol|date|shares|dollars. */
+  stockTradeKey(r) {
+    return `${String(r.symbol || '').toUpperCase()}|${r.trans_date}|${Number(r.qty ?? r.quantity) || 0}|${Math.round(Math.abs(Number(r.amt ?? r.amount) || 0) * 100) / 100}`
+  }
+
+  getStockTradeKeys(userId = 1) {
+    try {
+      return new Set(db.prepare('SELECT trade_key FROM stock_trade_tags WHERE user_id = ?').all(userId).map(r => r.trade_key))
+    } catch { return new Set() }
+  }
+
+  setStockTradeTag(userId, key, on) {
+    if (on) db.prepare('INSERT OR IGNORE INTO stock_trade_tags (user_id, trade_key, created_at) VALUES (?, ?, ?)').run(userId, key, Date.now())
+    else db.prepare('DELETE FROM stock_trade_tags WHERE user_id = ? AND trade_key = ?').run(userId, key)
+  }
+
+  /**
+   * Split a symbol's stock rows into the CORE (what every cost method below
+   * works from) and the marked trades, matched among themselves.
+   *
+   * rows: the caller's own query rows ({ id, symbol, trans_date, is_buy, qty,
+   * amt }), in the caller's order. With nothing marked they come back as the
+   * very same array, so an unmarked account computes exactly what it did.
+   * Marked buys are removed; each sale loses the shares the trade lots took,
+   * its dollars cut in proportion. Quantities in the returned trades are
+   * split-adjusted; the core rows stay raw, as the callers expect.
+   */
+  splitStockTrades(userId, rows) {
+    const keys = this.getStockTradeKeys(userId)
+    if (!keys.size) return { rows, trades: {} }
+    const marked = rows.filter(r => r.is_buy === 1 && keys.has(this.stockTradeKey(r)))
+    if (!marked.length) return { rows, trades: {} }
+    const syms = new Set(marked.map(r => r.symbol))
+    const splits = this.getSplits([...syms])
+    const markedIds = new Set(marked.map(r => r.id))
+    const trades = {}
+    const takenRaw = {}
+    for (const sym of syms) {
+      const mine = rows.filter(r => r.symbol === sym)
+      const fOf = (r) => this.splitFactor(splits[sym], r.trans_date)
+      const m = matchTradeLots(mine.map(r => ({ id: r.id, date: r.trans_date, isBuy: r.is_buy === 1,
+        qty: (r.qty || 0) * fOf(r), amount: r.amt })), x => markedIds.has(x.id))
+      trades[sym] = m
+      for (const r of mine) {
+        if (m.takenBySale[r.id]) takenRaw[r.id] = m.takenBySale[r.id] / fOf(r)
+      }
+    }
+    const out = []
+    for (const r of rows) {
+      if (markedIds.has(r.id)) continue
+      const t = takenRaw[r.id]
+      if (!t) { out.push(r); continue }
+      const left = (r.qty || 0) - t
+      if (left > 1e-9) out.push({ ...r, qty: left, amt: (r.amt || 0) * left / r.qty })
+    }
+    return { rows: out, trades }
+  }
+
   getStockPositionsWithCost(userId = 1, asOf = null, broker = null, method = 'average') {
     try {
       // Individual rows, not aggregates: FIFO needs each buy's own price, and
       // the split factor depends on each row's date.
-      const rows = db.prepare(`
-        SELECT symbol, trans_date, is_buy,
+      const allRows = db.prepare(`
+        SELECT id, symbol, trans_date, is_buy,
                COALESCE(quantity,0) AS qty,
                ABS(COALESCE(amount,0)) AS amt
         FROM trades
@@ -3226,6 +3301,8 @@ export class DatabaseService {
           ${broker ? "AND COALESCE(broker,'robinhood') = ?" : ''}
         ORDER BY trans_date ASC
       `).all(...[userId, ...(asOf ? [asOf] : []), ...(broker ? [broker] : [])])
+      // Marked trades are priced apart and blended back in at the end.
+      const { rows, trades } = this.splitStockTrades(userId, allRows)
 
       const splits = this.getSplits([...new Set(rows.map(r => r.symbol))])
       const acc = {}
@@ -3315,6 +3392,16 @@ export class DatabaseService {
         }
         result[symbol] = { position, avgCost }
       })
+      // Open trade lots join the holding at their own price: the position's
+      // share count is complete and its cost is core cost plus trade cost.
+      for (const [sym, t] of Object.entries(trades)) {
+        const q = t.open.reduce((a, l) => a + l.qty, 0)
+        if (!(q > 1e-9)) continue
+        const c = t.open.reduce((a, l) => a + l.qty * l.price, 0)
+        const core = result[sym] || { position: 0, avgCost: 0 }
+        const position = Math.round((core.position + q) * 1e6) / 1e6
+        result[sym] = { position, avgCost: Math.round(((core.position * core.avgCost + c) / position) * 100) / 100 }
+      }
       console.log(`getStockPositionsWithCost: ${Object.keys(result).length} stock positions for user ${userId}`)
       return result
     } catch (e) {
@@ -3352,8 +3439,8 @@ export class DatabaseService {
    */
   getStockRealizedPnL(userId = 1, overrides = {}, asOf = null, broker = null, fromDate = null, fromDateBySymbol = {}) {
     try {
-      const rows = db.prepare(`
-        SELECT symbol, trans_date, is_buy,
+      const allRows = db.prepare(`
+        SELECT id, symbol, trans_date, is_buy,
                COALESCE(quantity,0) AS qty,
                ABS(COALESCE(amount,0)) AS amt
         FROM trades
@@ -3362,10 +3449,18 @@ export class DatabaseService {
           ${broker ? "AND COALESCE(broker,'robinhood') = ?" : ''}
         ORDER BY trans_date ASC, id ASC
       `).all(...[userId, ...(asOf ? [asOf] : []), ...(broker ? [broker] : [])])
+      const { rows, trades } = this.splitStockTrades(userId, allRows)
 
       const splits = this.getSplits([...new Set(rows.map(r => r.symbol))])
       const state = {}
       const result = {}
+      // A marked trade books exactly sell - buy, in the window its sale falls in.
+      for (const [sym, t] of Object.entries(trades)) {
+        const start = fromDateBySymbol[sym] || fromDate
+        for (const c of t.closed) {
+          if (!start || String(c.sellDate) >= start) result[sym] = (result[sym] || 0) + c.pnl
+        }
+      }
 
       for (const r of rows) {
         const f = this.splitFactor(splits[r.symbol], r.trans_date)
@@ -3433,8 +3528,8 @@ export class DatabaseService {
    */
   getStockEffectiveCost(userId = 1, overrides = {}, asOf = null, broker = null, fromDate = null, fromDateBySymbol = {}) {
     try {
-      const rows = db.prepare(`
-        SELECT symbol, trans_date, is_buy,
+      const rawRows = db.prepare(`
+        SELECT id, symbol, trans_date, is_buy,
                COALESCE(quantity,0) AS qty,
                ABS(COALESCE(amount,0)) AS amt
         FROM trades
@@ -3443,6 +3538,7 @@ export class DatabaseService {
           ${broker ? "AND COALESCE(broker,'robinhood') = ?" : ''}
         ORDER BY trans_date ASC, id ASC
       `).all(...[userId, ...(asOf ? [asOf] : []), ...(broker ? [broker] : [])])
+      const { rows, trades } = this.splitStockTrades(userId, rawRows)
 
       const splits = this.getSplits([...new Set(rows.map(r => r.symbol))])
       const state = {}
@@ -3476,8 +3572,18 @@ export class DatabaseService {
         if (!(overrides[sym] > 0)) continue
         // Never rebased means every trade predates the window; the override then
         // still describes the whole holding and there is nothing to blend.
-        if (!st.rebased) { result[sym] = Math.round(overrides[sym] * 10000) / 10000; continue }
-        if (st.shares > 1e-9) result[sym] = Math.round((st.cost / st.shares) * 10000) / 10000
+        const coreAvg = !st.rebased ? overrides[sym] : (st.shares > 1e-9 ? st.cost / st.shares : null)
+        // Open trade lots blend in at their own price, as in
+        // getStockPositionsWithCost, so the share count and cost agree.
+        const lots = trades[sym]?.open || []
+        const lq = lots.reduce((a, l) => a + l.qty, 0)
+        if (lq > 1e-9) {
+          const cs = coreAvg != null ? st.shares : 0
+          const blended = (cs * (coreAvg || 0) + lots.reduce((a, l) => a + l.qty * l.price, 0)) / (cs + lq)
+          result[sym] = Math.round(blended * 10000) / 10000
+          continue
+        }
+        if (coreAvg != null) result[sym] = Math.round(coreAvg * 10000) / 10000
       }
       return result
     } catch (e) {

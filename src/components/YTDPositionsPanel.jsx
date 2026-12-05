@@ -3480,9 +3480,9 @@ function PriceHistoryPopover({ state, ticker, anchor, nowPrice, nowValue, onClos
  * the difference between agreeing with the broker and not.
  */
 /**
- * Small share adds as their own trades: buy 10 on a drop, sell them a day or
- * two later, see what that trade made. Newest add sells first (see
- * utils/addonLots.js). A side view only -- Net + Open and taxes are untouched.
+ * Share buys marked as Trade (Recent Buys tab): open lots and closed trades,
+ * newest sold first (see utils/addonLots.js). Same split the panel's realized
+ * and cost use, so these figures are the ones inside Net + Open.
  */
 function AddonTrades({ ticker, price, border, text, textMid, isDark, fmt, pnlColor }) {
   const [data, setData] = useState(null)
@@ -3505,9 +3505,9 @@ function AddonTrades({ ticker, price, border, text, textMid, isDark, fmt, pnlCol
     textTransform: 'uppercase', letterSpacing: '0.04em', padding: '8px 0 2px' }
   return (
     <div style={{ marginTop: 10, borderTop: `1px solid ${border}`, paddingTop: 4, width: 0, minWidth: '100%' }}
-      title="Shares bought while you already held some, tracked as their own trades. The newest add sells first. Does not change Net + Open or taxes.">
+      title="Share buys you marked as Trade (Recent Buys tab). Each sells newest-first and books its own sell − buy in realized P&L. Taxes keep FIFO.">
       {openRows.length > 0 && (<>
-        <div style={head}><span>Add-ons held</span><span style={{ color: pnlColor(openTotal, isDark) }}>{signed(openTotal)}</span></div>
+        <div style={head}><span>Trades held</span><span style={{ color: pnlColor(openTotal, isDark) }}>{signed(openTotal)}</span></div>
         {openRows.map((l, i) => (
           <div key={'o' + i} style={row}>
             <span>{md(l.date)} · {l.qty} @ {fmt(l.price)}</span>
@@ -3516,7 +3516,7 @@ function AddonTrades({ ticker, price, border, text, textMid, isDark, fmt, pnlCol
         ))}
       </>)}
       {closed.length > 0 && (<>
-        <div style={head}><span>Add-on trades closed</span><span style={{ color: pnlColor(yearTotal, isDark) }}>{year} {signed(yearTotal)}</span></div>
+        <div style={head}><span>Trades closed</span><span style={{ color: pnlColor(yearTotal, isDark) }}>{year} {signed(yearTotal)}</span></div>
         {closed.slice(0, 8).map((c, i) => (
           <div key={'c' + i} style={row}>
             <span>{c.qty} · {md(c.buyDate)} {fmt(c.buyPrice)} → {md(c.sellDate)} {fmt(c.sellPrice)}</span>

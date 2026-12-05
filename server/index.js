@@ -30,7 +30,6 @@ import { emptyLongPuts, bookLongPut } from './utils/longPuts.js'
 import { openBasis, quoteLeg, fillSigmas } from './utils/recovery.js'
 import { classify, weekLeft, weekGauge, hedgePlan, MODES } from './utils/playbook.js'
 import { analyzeStructure, pendingTurn, splitLiveBar } from '../src/utils/swingStructure.js'
-import { addonLots } from '../src/utils/addonLots.js'
 import { parseNasdaqChain, weeklyExpiries, sessionsUntil, buildCallSpreads, pickSpreads, listedWidths, fadeStats, callExposure } from './utils/callSpreads.js'
 import { parseWebullOrders } from './services/webullParser.js'
 import { parseSchwabTransactions } from './services/schwabParser.js'
@@ -10263,6 +10262,13 @@ app.get('/api/recent-buys', requireAuth, async (req, res) => {
     const n = Math.min(Math.max(parseInt(req.query.n) || 3, 1), 20)
     const lots = databaseService.getStockBuyLots(userId, { broker: brokerFilter })
     const symbols = Object.keys(lots).filter(s => /^[A-Z.]{1,6}$/.test(s))
+    // Which buys are marked as short-term trades, for the Trade switch.
+    const tradeKeys = databaseService.getStockTradeKeys(userId)
+    const isTradeId = (() => {
+      if (!tradeKeys.size) return () => false
+      const q = getDatabase().prepare(`SELECT id, symbol, trans_date, COALESCE(quantity,0) AS qty, ABS(COALESCE(amount,0)) AS amt FROM trades WHERE id = ?`)
+      return (id) => { const r = q.get(id); return !!r && tradeKeys.has(databaseService.stockTradeKey(r)) }
+    })()
     let prices = {}
     try { prices = await priceService.fetchPrices(symbols.filter(s => lots[s].position > 0)) } catch (e) { /* priced below from the cache */ }
     const cached = priceService.getCurrentPrices()
@@ -10275,7 +10281,7 @@ app.get('/api/recent-buys', requireAuth, async (req, res) => {
         position: lots[sym].position,
         price,
         lastBuy: all.length ? all[all.length - 1].date : null,
-        recent: all.slice(-n).reverse(),
+        recent: all.slice(-n).reverse().map(l => ({ ...l, trade: isTradeId(l.id) })),
         open: all.filter(l => l.left > 0).reverse(),
       }
     }).filter(t => t.recent.length)
@@ -10300,9 +10306,10 @@ app.get('/api/recent-buys', requireAuth, async (req, res) => {
  * missing.
  */
 /**
- * GET /api/stock-addons?ticker=MRVL — small share adds tracked as their own
- * trades (see src/utils/addonLots.js). A side view: nothing else reads it, so
- * Net + Open, realized and taxes are untouched.
+ * GET /api/stock-addons?ticker=MRVL — share buys the user marked as trades,
+ * matched among themselves (newest first): open lots and closed trades with
+ * their own P&L. The same split that realized and cost use, so the popup and
+ * the panel can't disagree.
  */
 app.get('/api/stock-addons', requireAuth, (req, res) => {
   try {
@@ -10310,20 +10317,37 @@ app.get('/api/stock-addons', requireAuth, (req, res) => {
     if (!/^[A-Z0-9.-]{1,10}$/.test(ticker)) return res.status(400).json({ success: false, error: 'ticker required' })
     const broker = req.query.broker && req.query.broker !== 'all' ? String(req.query.broker) : null
     const rows = getDatabase().prepare(`
-      SELECT trans_date, is_buy, COALESCE(quantity,0) AS qty, ABS(COALESCE(amount,0)) AS amt
+      SELECT id, symbol, trans_date, is_buy, COALESCE(quantity,0) AS qty, ABS(COALESCE(amount,0)) AS amt
       FROM trades
-      WHERE (is_option = 0 OR is_option IS NULL) AND user_id = ? AND UPPER(symbol) = ?
+      WHERE (is_option = 0 OR is_option IS NULL) AND user_id = ? AND symbol = ?
         ${broker ? "AND COALESCE(broker,'robinhood') = ?" : ''}
       ORDER BY trans_date ASC, id ASC
     `).all(...[req.user.userId, ticker, ...(broker ? [broker] : [])])
-    const splits = databaseService.getSplits([ticker])[ticker]
-    const out = addonLots(rows.map(r => ({
-      date: r.trans_date, isBuy: r.is_buy === 1,
-      qty: (r.qty || 0) * databaseService.splitFactor(splits, r.trans_date), amount: r.amt,
-    })))
-    res.json({ success: true, ticker, ...out })
+    const t = databaseService.splitStockTrades(req.user.userId, rows).trades[ticker] || { open: [], closed: [] }
+    const r2 = n => Math.round(n * 100) / 100
+    res.json({ success: true, ticker,
+      open: t.open.map(l => ({ date: l.date, qty: r2(l.qty), price: r2(l.price) })),
+      closed: t.closed.map(c => ({ buyDate: c.buyDate, sellDate: c.sellDate, qty: r2(c.qty),
+        buyPrice: r2(c.buyPrice), sellPrice: r2(c.sellPrice), pnl: r2(c.pnl) })) })
   } catch (e) {
     console.error('stock-addons failed:', e)
+    res.status(500).json({ success: false, error: e.message })
+  }
+})
+
+/**
+ * POST /api/stock-trade-tags { tradeId, trade: true|false } — mark a share buy
+ * as a short-term trade (kept apart from the core) or put it back in the core.
+ */
+app.post('/api/stock-trade-tags', requireAuth, (req, res) => {
+  try {
+    const id = parseInt(req.body?.tradeId)
+    const row = getDatabase().prepare(`SELECT id, symbol, trans_date, is_buy, COALESCE(quantity,0) AS qty, ABS(COALESCE(amount,0)) AS amt
+      FROM trades WHERE id = ? AND user_id = ? AND (is_option = 0 OR is_option IS NULL)`).get(id, req.user.userId)
+    if (!row || row.is_buy !== 1) return res.status(404).json({ success: false, error: 'No such share buy' })
+    databaseService.setStockTradeTag(req.user.userId, databaseService.stockTradeKey(row), !!req.body?.trade)
+    res.json({ success: true, tradeId: id, trade: !!req.body?.trade })
+  } catch (e) {
     res.status(500).json({ success: false, error: e.message })
   }
 })

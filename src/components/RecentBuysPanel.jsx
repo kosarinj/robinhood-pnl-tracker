@@ -75,6 +75,20 @@ export default function RecentBuysPanel({ broker = 'all' }) {
   if (error) return <div style={{ ...card, color: '#ef4444' }}>Couldn't load recent buys: {error}</div>
   if (!data) return <div style={card}>Loading recent buys…</div>
 
+  // Mark a buy as a short-term trade: it is then kept apart from the core
+  // position and its sale books exactly sell - buy in realized P&L.
+  const setTrade = async (lot, on) => {
+    setData(d => d && { ...d, tickers: d.tickers.map(t => ({ ...t, recent: t.recent.map(l => l.id === lot.id ? { ...l, trade: on } : l) })) })
+    try {
+      const r = await fetch('/api/stock-trade-tags', { method: 'POST', credentials: 'include',
+        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ tradeId: lot.id, trade: on }) })
+      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.statusText)
+    } catch (e) {
+      setData(d => d && { ...d, tickers: d.tickers.map(t => ({ ...t, recent: t.recent.map(l => l.id === lot.id ? { ...l, trade: !on } : l) })) })
+      alert(`Couldn't save: ${e.message}`)
+    }
+  }
+
   const status = (lot) => {
     const sold = lot.qty - lot.left
     if (sold <= 1e-6) return <span style={{ color: '#22c55e', fontWeight: 600 }}>Held</span>
@@ -124,11 +138,12 @@ export default function RecentBuysPanel({ broker = 'all' }) {
               <th style={th}>Price</th>
               <th style={th} title="Today's price against the buy price, on the shares from this buy still held.">Now vs buy</th>
               <th style={{ ...th, textAlign: 'left' }}>Status</th>
+              <th style={{ ...th, textAlign: 'center' }} title="A short-term trade: kept apart from your core shares, so selling it books exactly sell − buy in realized P&L instead of against your average cost.">Trade</th>
             </tr>
           </thead>
           <tbody>
             {tickers.length === 0 && (
-              <tr><td style={{ ...td, textAlign: 'left', color: muted }} colSpan={7}>
+              <tr><td style={{ ...td, textAlign: 'left', color: muted }} colSpan={8}>
                 {query ? `No ticker matches "${query}".` : 'No stock buys to show.'}
               </td></tr>
             )}
@@ -156,6 +171,10 @@ export default function RecentBuysPanel({ broker = 'all' }) {
                       : '—'}
                   </td>
                   <td style={{ ...td, textAlign: 'left', fontSize: 12 }}>{status(lot)}</td>
+                  <td style={{ ...td, textAlign: 'center' }}>
+                    <input type="checkbox" checked={!!lot.trade} onChange={e => setTrade(lot, e.target.checked)}
+                      title={lot.trade ? 'Short-term trade — click to put back in your core position' : 'Mark as a short-term trade'} />
+                  </td>
                 </tr>
               )
             }))}
@@ -166,7 +185,8 @@ export default function RecentBuysPanel({ broker = 'all' }) {
       <div style={{ fontSize: 11, color: muted, marginTop: 10, lineHeight: 1.5 }}>
         Stock only. A sale is matched share for share to the newest buy at the same broker that it made money on,
         then to the newest buy at all, so selling or being assigned on 100 shares only marks 100 shares as sold.
-        Hover a status to see each sale.
+        Hover a status to see each sale. Tick <strong>Trade</strong> on a buy to keep it apart from your core shares:
+        its sale then books exactly sell − buy in realized P&amp;L (newest trade sells first), and the ticker's + popup lists it.
       </div>
     </div>
   )
