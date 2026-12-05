@@ -8,7 +8,7 @@ import { calculatePnL } from './services/pnlCalculator.js'
 import { PriceService, currentUsSession } from './services/priceService.js'
 import { SignalService } from './services/signalService.js'
 import { PolygonService } from './services/polygonService.js'
-import { databaseService, dbPath, VOLUME_CANDIDATES } from './services/database.js'
+import { databaseService, dbPath, VOLUME_CANDIDATES, getDatabase } from './services/database.js'
 import { authService } from './services/auth.js'
 import { supportResistanceService } from './services/supportResistanceService.js'
 import { emaAlertService } from './services/emaAlertService.js'
@@ -30,6 +30,7 @@ import { emptyLongPuts, bookLongPut } from './utils/longPuts.js'
 import { openBasis, quoteLeg, fillSigmas } from './utils/recovery.js'
 import { classify, weekLeft, weekGauge, hedgePlan, MODES } from './utils/playbook.js'
 import { analyzeStructure, pendingTurn, splitLiveBar } from '../src/utils/swingStructure.js'
+import { addonLots } from '../src/utils/addonLots.js'
 import { parseNasdaqChain, weeklyExpiries, sessionsUntil, buildCallSpreads, pickSpreads, listedWidths, fadeStats, callExposure } from './utils/callSpreads.js'
 import { parseWebullOrders } from './services/webullParser.js'
 import { parseSchwabTransactions } from './services/schwabParser.js'
@@ -10298,6 +10299,35 @@ app.get('/api/recent-buys', requireAuth, async (req, res) => {
  * rows: $2,806 of proceeds for 2026, PLTR's realized reading 0, most tickers
  * missing.
  */
+/**
+ * GET /api/stock-addons?ticker=MRVL — small share adds tracked as their own
+ * trades (see src/utils/addonLots.js). A side view: nothing else reads it, so
+ * Net + Open, realized and taxes are untouched.
+ */
+app.get('/api/stock-addons', requireAuth, (req, res) => {
+  try {
+    const ticker = String(req.query.ticker || '').toUpperCase()
+    if (!/^[A-Z0-9.-]{1,10}$/.test(ticker)) return res.status(400).json({ success: false, error: 'ticker required' })
+    const broker = req.query.broker && req.query.broker !== 'all' ? String(req.query.broker) : null
+    const rows = getDatabase().prepare(`
+      SELECT trans_date, is_buy, COALESCE(quantity,0) AS qty, ABS(COALESCE(amount,0)) AS amt
+      FROM trades
+      WHERE (is_option = 0 OR is_option IS NULL) AND user_id = ? AND UPPER(symbol) = ?
+        ${broker ? "AND COALESCE(broker,'robinhood') = ?" : ''}
+      ORDER BY trans_date ASC, id ASC
+    `).all(...[req.user.userId, ticker, ...(broker ? [broker] : [])])
+    const splits = databaseService.getSplits([ticker])[ticker]
+    const out = addonLots(rows.map(r => ({
+      date: r.trans_date, isBuy: r.is_buy === 1,
+      qty: (r.qty || 0) * databaseService.splitFactor(splits, r.trans_date), amount: r.amt,
+    })))
+    res.json({ success: true, ticker, ...out })
+  } catch (e) {
+    console.error('stock-addons failed:', e)
+    res.status(500).json({ success: false, error: e.message })
+  }
+})
+
 app.get('/api/tax/history', requireAuth, (req, res) => {
   try {
     const broker = req.query.broker && req.query.broker !== 'all' ? String(req.query.broker) : null

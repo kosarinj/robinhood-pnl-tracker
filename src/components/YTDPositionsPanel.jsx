@@ -3479,6 +3479,56 @@ function PriceHistoryPopover({ state, ticker, anchor, nowPrice, nowValue, onClos
  * measured number and an estimated one — and on a thinly traded contract it's
  * the difference between agreeing with the broker and not.
  */
+/**
+ * Small share adds as their own trades: buy 10 on a drop, sell them a day or
+ * two later, see what that trade made. Newest add sells first (see
+ * utils/addonLots.js). A side view only -- Net + Open and taxes are untouched.
+ */
+function AddonTrades({ ticker, price, border, text, textMid, isDark, fmt, pnlColor }) {
+  const [data, setData] = useState(null)
+  useEffect(() => {
+    let live = true
+    fetch(`/api/stock-addons?ticker=${encodeURIComponent(ticker)}`, { credentials: 'include' })
+      .then(r => r.json()).then(j => { if (live && j?.success) setData(j) }).catch(() => {})
+    return () => { live = false }
+  }, [ticker])
+  if (!data || (!data.open.length && !data.closed.length)) return null
+  const signed = (v) => (v != null ? `${v >= 0 ? '+' : '−'}${fmt(Math.abs(v))}` : '—')
+  const md = (d) => { const m = String(d).match(/^d{4}-(d{2})-(d{2})$/); return m ? `${Number(m[1])}/${Number(m[2])}` : d }
+  const year = String(new Date().getFullYear())
+  const closed = [...data.closed].reverse()
+  const yearTotal = data.closed.filter(c => String(c.sellDate).startsWith(year)).reduce((s, c) => s + c.pnl, 0)
+  const openRows = data.open.map(l => ({ ...l, gain: price > 0 ? (price - l.price) * l.qty : null }))
+  const openTotal = openRows.reduce((s, l) => s + (l.gain || 0), 0)
+  const row = { display: 'flex', justifyContent: 'space-between', gap: 12, fontSize: 12, padding: '3px 0', color: text }
+  const head = { display: 'flex', justifyContent: 'space-between', fontSize: 10.5, fontWeight: 700, color: textMid,
+    textTransform: 'uppercase', letterSpacing: '0.04em', padding: '8px 0 2px' }
+  return (
+    <div style={{ marginTop: 10, borderTop: `1px solid ${border}`, paddingTop: 4, width: 0, minWidth: '100%' }}
+      title="Shares bought while you already held some, tracked as their own trades. The newest add sells first. Does not change Net + Open or taxes.">
+      {openRows.length > 0 && (<>
+        <div style={head}><span>Add-ons held</span><span style={{ color: pnlColor(openTotal, isDark) }}>{signed(openTotal)}</span></div>
+        {openRows.map((l, i) => (
+          <div key={'o' + i} style={row}>
+            <span>{md(l.date)} · {l.qty} @ {fmt(l.price)}</span>
+            <span style={{ fontWeight: 700, color: pnlColor(l.gain, isDark) }}>{signed(l.gain)}</span>
+          </div>
+        ))}
+      </>)}
+      {closed.length > 0 && (<>
+        <div style={head}><span>Add-on trades closed</span><span style={{ color: pnlColor(yearTotal, isDark) }}>{year} {signed(yearTotal)}</span></div>
+        {closed.slice(0, 8).map((c, i) => (
+          <div key={'c' + i} style={row}>
+            <span>{c.qty} · {md(c.buyDate)} {fmt(c.buyPrice)} → {md(c.sellDate)} {fmt(c.sellPrice)}</span>
+            <span style={{ fontWeight: 700, color: pnlColor(c.pnl, isDark) }}>{signed(c.pnl)}</span>
+          </div>
+        ))}
+        {closed.length > 8 && <div style={{ fontSize: 11, color: textMid }}>…and {closed.length - 8} earlier</div>}
+      </>)}
+    </div>
+  )
+}
+
 function OpenContractsPopover({ ticker, detail, stock, anchor, onClose, onEarnings, isDark, fmt, pnlColor }) {
   const surface = isDark ? '#1e2130' : '#ffffff'
   const border = isDark ? '#2a3142' : '#e2e8f0'
@@ -3705,6 +3755,9 @@ function OpenContractsPopover({ ticker, detail, stock, anchor, onClose, onEarnin
           </tfoot>
         </table>
       )}
+
+      <AddonTrades ticker={ticker} price={stock?.price} border={border} text={text} textMid={textMid}
+        isDark={isDark} fmt={fmt} pnlColor={pnlColor} />
 
       {live.some(r => r.basis === 'staleClose') && (
         // width 0 / minWidth 100%: wraps to the table's width instead of
