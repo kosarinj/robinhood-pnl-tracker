@@ -551,6 +551,15 @@ def main():
             try:
                 if not ib.isConnected():
                     reconnect()
+                    # Subscriptions die with the connection, but their Ticker
+                    # objects keep the last bid/ask they saw. Left in these
+                    # dicts they were never reopened (already "held") and
+                    # pushed Friday's quotes as live all Monday, while weeklies
+                    # whose book had cleared sent nothing at all. Drop them so
+                    # the loop below subscribes afresh on this connection.
+                    marks.clear()
+                    opt_marks.clear()
+                    last_opt_list = 0.0
                     for s in listed_last:
                         start(s)
                 ib.sleep(args.book)
