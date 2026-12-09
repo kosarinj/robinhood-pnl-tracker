@@ -797,12 +797,38 @@ export default function TaxCenter({ trades: propTrades = [], dividendsAndInteres
             // round and round, and that shows up here immediately.
             const rows = summarizeBySymbol(summary)
             if (rows.length === 0) return null
+            // What is still OPEN on each ticker, on the same FIFO basis as the
+            // realized figures (the lots the tax sales left behind), so that
+            // realized + open is the whole of what the name has done. A ticker
+            // can show a big taxable gain while the shares it left behind are
+            // underwater: the sales took the cheap lots, the dear ones remain.
+            // Those rows are flagged -- tax is owed on money not made overall.
+            const openOf = (ticker) => {
+              const s = openWithMarket.find((o) => o.symbol === ticker)
+              const lot = lotBySymbol[ticker]
+              // FIFO lots only when they account for exactly the shares held;
+              // otherwise the app's own unrealized figure rather than a basis
+              // for a different number of shares.
+              const fifoFits = s && lot?.costBasis != null && s.marketValue != null && Math.abs((lot.quantity || 0) - s.quantity) < 0.01
+              const shares = s ? (fifoFits ? round2(s.marketValue - lot.costBasis) : s.unrealized) : null
+              const opts = optionPositions.filter((op) => underlyingOf(op.ticker || op.symbol) === ticker && op.unrealizedPnl != null)
+              const options = opts.length ? round2(opts.reduce((a, op) => a + op.unrealizedPnl, 0)) : null
+              return { shares, options, total: round2((shares || 0) + (options || 0)) }
+            }
+            for (const r of rows) {
+              r.open = openOf(r.ticker)
+              r.overall = round2(r.short + r.long + r.open.total)
+              r.paperGain = (r.short + r.long) > 0 && r.overall < 0
+            }
+            const paperGains = rows.filter((r) => r.paperGain)
             const tot = rows.reduce((a, r) => ({
               short: a.short + r.short, long: a.long + r.long,
               stockShort: a.stockShort + r.stockShort, optionShort: a.optionShort + r.optionShort,
               proceeds: a.proceeds + r.proceeds,
               lots: a.lots + r.stockLots + r.optionLots, wash: a.wash + r.washCount,
-            }), { short: 0, long: 0, stockShort: 0, optionShort: 0, proceeds: 0, lots: 0, wash: 0 })
+              openShares: a.openShares + (r.open.shares || 0), openOptions: a.openOptions + (r.open.options || 0),
+              overall: a.overall + r.overall,
+            }), { short: 0, long: 0, stockShort: 0, optionShort: 0, proceeds: 0, lots: 0, wash: 0, openShares: 0, openOptions: 0, overall: 0 })
             const thc = {
               padding: '6px 10px', fontSize: '11px', fontWeight: 600, color: textMid,
               textTransform: 'uppercase', letterSpacing: '0.04em', whiteSpace: 'nowrap',
@@ -816,8 +842,17 @@ export default function TaxCenter({ trades: propTrades = [], dividendsAndInteres
                 <div style={{ fontSize: '12px', color: textMid, marginBottom: '10px' }}>
                   Options are filed under the stock they are written on. These rows add up to the
                   short-term and long-term figures above — if a total looks wrong, the ticker
-                  responsible is in this table.
+                  responsible is in this table. The Open columns are what is still held, on the same
+                  tax (FIFO) basis, so Realized + open is what the name has really done
+                  {optionPositions.length === 0 ? ' (open options appear once the option positions have loaded)' : ''}.
                 </div>
+                {paperGains.length > 0 && (
+                  <div style={{ fontSize: '12.5px', color: text, margin: '0 0 12px', padding: '8px 12px', borderRadius: '8px', border: '1px solid #f59e0b', background: isDark ? 'rgba(245,158,11,0.10)' : '#fffbeb' }}>
+                    ⚠️ <strong>Taxable gain, overall loss:</strong> {paperGains.map((r) => `${r.ticker} (taxed on ${fmt(r.short + r.long)}, overall ${fmt(r.overall)})`).join(' · ')}.
+                    {' '}The sales booked a gain against older, cheaper lots while what is still held is down by more.
+                    The loss only counts for tax once those positions are closed.
+                  </div>
+                )}
                 <div style={{ margin: '0 0 14px', padding: '10px 12px', border: `1px solid ${border}`, borderRadius: '10px', background: headerBg }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
                     <strong style={{ fontSize: '13px', color: text }}>🔎 Ticker tax impact</strong>
@@ -979,6 +1014,9 @@ export default function TaxCenter({ trades: propTrades = [], dividendsAndInteres
                         <th style={{ ...thc, textAlign: 'right' }}>Lots</th>
                         <th style={{ ...thc, textAlign: 'right' }}>Proceeds</th>
                         <th style={{ ...thc, textAlign: 'right' }}>Wash</th>
+                        <th style={{ ...thc, textAlign: 'right' }}>Open shares</th>
+                        <th style={{ ...thc, textAlign: 'right' }}>Open options</th>
+                        <th style={{ ...thc, textAlign: 'right' }}>Realized + open</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -1003,6 +1041,16 @@ export default function TaxCenter({ trades: propTrades = [], dividendsAndInteres
                           <td style={{ ...tdc, textAlign: 'right', color: r.washCount ? '#f59e0b' : textMid, fontSize: '12px' }}>
                             {r.washCount || '—'}
                           </td>
+                          <td style={{ ...tdc, textAlign: 'right', color: r.open.shares ? gain(r.open.shares) : textMid }}>
+                            {r.open.shares != null ? fmt(r.open.shares) : '—'}
+                          </td>
+                          <td style={{ ...tdc, textAlign: 'right', color: r.open.options ? gain(r.open.options) : textMid }}>
+                            {r.open.options != null ? fmt(r.open.options) : '—'}
+                          </td>
+                          <td style={{ ...tdc, textAlign: 'right', fontWeight: 700, color: gain(r.overall), background: r.paperGain ? (isDark ? 'rgba(245,158,11,0.15)' : '#fef3c7') : undefined }}
+                            title={r.paperGain ? 'Taxed on a gain, but down overall once what is still open is counted' : undefined}>
+                            {fmt(r.overall)}{r.paperGain ? ' ⚠️' : ''}
+                          </td>
                         </tr>
                       ))}
                       <tr>
@@ -1014,6 +1062,9 @@ export default function TaxCenter({ trades: propTrades = [], dividendsAndInteres
                         <td style={{ ...foot, textAlign: 'right', color: textMid }}>{tot.lots}</td>
                         <td style={{ ...foot, textAlign: 'right', color: textMid }}>{fmt(tot.proceeds)}</td>
                         <td style={{ ...foot, textAlign: 'right', color: textMid }}>{tot.wash || '—'}</td>
+                        <td style={{ ...foot, textAlign: 'right', color: gain(tot.openShares) }}>{fmt(tot.openShares)}</td>
+                        <td style={{ ...foot, textAlign: 'right', color: gain(tot.openOptions) }}>{fmt(tot.openOptions)}</td>
+                        <td style={{ ...foot, textAlign: 'right', color: gain(tot.overall) }}>{fmt(tot.overall)}</td>
                       </tr>
                     </tbody>
                   </table>
