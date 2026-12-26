@@ -10043,6 +10043,39 @@ app.get('/api/debug-open-pnl', requireAuth, async (req, res) => {
 
 // Debug: show raw stock trades from DB so we can diagnose position query issues
 /**
+ * GET /api/debug-wash-plan?year=2026[&ticker=HOOD] — the Tax tab's wash-sale
+ * planner over the rows the database holds (same token as debug-tax-check).
+ * With ticker, adds that name's sale pieces and the open lots carrying a loss.
+ */
+app.get('/api/debug-wash-plan', async (req, res) => {
+  const user = orderFlowUser(req)
+  if (!user) return res.status(401).json({ error: 'Not authorised' })
+  try {
+    const { buildWashPlan, computeWashSales } = await import('../src/utils/washPlanner.js')
+    const year = Number(req.query.year) || new Date().getFullYear()
+    const owner = user.username ? user.userId : orderFlowOwner()
+    const trades = databaseService.getAllTradesForUser(owner)
+    const plan = buildWashPlan(trades, year)
+    const tk = String(req.query.ticker || '').toUpperCase()
+    let detail = null
+    if (tk) {
+      const { sales, openLots } = computeWashSales(trades.filter(t => !t.isOption && String(t.symbol).toUpperCase() === tk))
+      detail = {
+        sales: sales.filter(s => s.sellDate.getFullYear() >= year - 0).map(s => ({
+          sold: s.sellDate.toISOString().slice(0, 10), qty: s.quantity, raw: s.rawGain, adjIn: s.adjIn,
+          gain: s.gain, washed: s.disallowed, counted: s.allowed,
+          repl: s.replacements.map(r => `${r.date.toISOString().slice(0, 10)}x${r.quantity}=${r.amount}`).join(' '),
+        })),
+        openLots,
+      }
+    }
+    res.json({ year, totals: plan.totals, rows: plan.rows, detail })
+  } catch (e) {
+    res.status(500).json({ error: e.message })
+  }
+})
+
+/**
  * GET /api/debug-tax-check?year=2026 — the Tax tab's own arithmetic, server-side.
  *
  * The panel computes this in the browser from the trades it was handed, so when

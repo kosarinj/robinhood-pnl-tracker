@@ -4,6 +4,7 @@ import {
   ReferenceLine, LabelList,
 } from 'recharts'
 import { useTheme } from '../contexts/ThemeContext'
+import WashSalePlanner from './WashSalePlanner'
 import {
   buildTaxBase,
   summarizeTaxYear,
@@ -1079,6 +1080,17 @@ export default function TaxCenter({ trades: propTrades = [], dividendsAndInteres
               </div>
             )
           })()}
+
+          {/* Wash-sale planner: which losses land this year vs next */}
+          {!fromPositions && hasTrades && (
+            <WashSalePlanner
+              trades={taxTrades}
+              year={activeYear}
+              optionByTicker={Object.fromEntries(summarizeBySymbol(summary).map((r) => [r.ticker, round2(r.optionShort + r.optionLong)]))}
+              rawStockTotal={round2(summary.stockRealized.reduce((a, r) => a + (r.gain || 0), 0))}
+              styles={{ box, sectionTitle, text, textMid, border, headerBg, isDark, gain }}
+            />
+          )}
 
           {/* Tax planning + estimate */}
           <div style={box}>
