@@ -110,8 +110,7 @@ export default function WashSalePlanner({ trades, year, optionByTicker = {}, raw
             <tr>
               <th style={thL}>Ticker</th>
               <th style={thL}>Plan</th>
-              <th style={th} title="Sum of the losing sales this year before any wash-sale adjustment">{year} loss sales</th>
-              <th style={th} title="Loss moved onto replacement shares by buys within 30 days">Washed</th>
+              <th style={th} title="Sum of the losing sales this year before any wash-sale adjustment">{year} losses (raw)</th>
               <th style={th} title="Net stock gain/loss that lands in this year as things stand">Counts {year}</th>
               <th style={th} title="Loss sitting in the basis of shares you still hold">Parked → {year + 1}</th>
               <th style={th}>Held</th>
@@ -136,7 +135,6 @@ export default function WashSalePlanner({ trades, year, optionByTicker = {}, raw
                       </span>
                     </td>
                     <td style={{ ...td, color: gain(r.grossLoss) }}>{fmt(r.grossLoss)}</td>
-                    <td style={{ ...td, color: r.washedThisYear > 0 ? '#3b82f6' : textMid }}>{r.washedThisYear > 0 ? fmt(r.washedThisYear) : '—'}</td>
                     <td style={{ ...td, fontWeight: 700, color: gain(r.counted) }}>{fmt(r.counted)}</td>
                     <td style={{ ...td, color: r.deferred > 0 ? '#3b82f6' : textMid }}>{r.deferred > 0 ? fmt(r.deferred) : '—'}</td>
                     <td style={{ ...td, color: textMid }}>{r.heldShares > 0 ? r.heldShares.toLocaleString('en-US', { maximumFractionDigits: 2 }) : '—'}</td>
@@ -147,7 +145,7 @@ export default function WashSalePlanner({ trades, year, optionByTicker = {}, raw
                   </tr>
                   {isOpen && r.openWindow.length > 0 && (
                     <tr>
-                      <td colSpan={9} style={{ ...tdL, background: headerBg, whiteSpace: 'normal', fontSize: '12px', color: textMid }}>
+                      <td colSpan={8} style={{ ...tdL, background: headerBg, whiteSpace: 'normal', fontSize: '12px', color: textMid }}>
                         Losing sales still inside their 30-day window, not yet washed:
                         {r.openWindow.map((w, i) => (
                           <div key={i} style={{ marginTop: '3px', color: text }}>
